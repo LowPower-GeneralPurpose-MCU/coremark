@@ -1,17 +1,17 @@
 module instruction_fetch (
     input flush_temp,
-    input [17:0] ex_mem_branch_target, id_ex_jal_target, pc_in, ex_mem_pc_in,
+    input [31:0] ex_mem_branch_target, id_ex_jal_target, pc_in, ex_mem_pc_in,
     input id_ex_jalr, id_ex_jal, btb_hit,
     input [31:0] alu_in1, id_ex_ext_imm,
     input predict_taken, actual_taken, bpu_correct,
-    input [17:0] predict_target,
-    output reg [17:0] pc_out, 
-    output [17:0] pc_plus_4,
+    input [31:0] predict_target,
+    output reg [31:0] pc_out, 
+    output [31:0] pc_plus_4,
     output [31:0] instr,
     
     // icache interface
     output icache_read_req,
-    output [17:0] icache_addr,
+    output [31:0] icache_addr,
     input [31:0] icache_read_data
 );
     // PC update
@@ -25,7 +25,7 @@ module instruction_fetch (
         end 
         
         else if (id_ex_jalr) begin
-            pc_out = (alu_in1[17:0] + id_ex_ext_imm[17:0]) & 18'h3FFFE;    
+            pc_out = (alu_in1 + id_ex_ext_imm) & 32'hFFFF_FFFE;    
         end
 
         else if (id_ex_jal) begin
@@ -53,13 +53,13 @@ module instruction_fetch (
 endmodule
 
 module instruction_decode (
-    input [17:0] if_id_pc_in,
+    input [31:0] if_id_pc_in,
     input [31:0] if_id_instr,
     output [31:0] ext_imm, 
     output reg [4:0] rs1, rs2, rd,
     output reg [2:0] funct3,
     output reg [6:0] opcode, funct7,
-    output [17:0] jal_target, branch_target,
+    output [31:0] jal_target, branch_target,
     output reg_write, alu_src, mem_write, mem_read, mem_to_reg, 
     output branch, jal, jalr, lui, auipc, mem_unsigned,
     output [1:0] alu_op, mem_size,
@@ -106,10 +106,10 @@ module instruction_decode (
     assign md_type = (opcode == 7'b0110011 && funct7 == 7'b0000001);
 
     // jal target
-    assign jal_target = if_id_pc_in + j_imm_ext[17:0];
+    assign jal_target = if_id_pc_in + j_imm_ext;
     
     // Branch target
-    assign branch_target = if_id_pc_in + b_imm_ext[17:0];
+    assign branch_target = if_id_pc_in + b_imm_ext;
     
     // ECALL
     assign ecall = (if_id_instr == 32'h00000073);
@@ -154,7 +154,7 @@ module execute (
     input id_ex_auipc,
     input id_ex_md_type,
     input [2:0] id_ex_md_operation,
-    input [17:0] id_ex_pc_in,
+    input [31:0] id_ex_pc_in,
     input [31:0] id_ex_ext_imm,
     output reg [31:0] alu_result,
     output reg branch_taken,
@@ -206,7 +206,7 @@ module execute (
             alu_result = id_ex_ext_imm;
         end
         else if (id_ex_auipc) begin
-            alu_result = {14'b0, id_ex_pc_in} + id_ex_ext_imm;
+            alu_result = id_ex_pc_in + id_ex_ext_imm;
         end
         else if (id_ex_md_type) begin // TR? K?T QU? CÓ LATCH
             alu_result = mul_alu_done ? mul_result : 
@@ -252,25 +252,25 @@ module memory_access (
     // dcache interface
     output dcache_read_req,
     output dcache_write_req,
-    output [17:0] dcache_addr,
+    output [31:0] dcache_addr,
     output [31:0] dcache_write_data,
     input [31:0] dcache_read_data
 );
     // dcache connect
     assign dcache_read_req = ex_mem_mem_read;
     assign dcache_write_req = ex_mem_mem_write;
-    assign dcache_addr = ex_mem_alu_result[17:0];
+    assign dcache_addr = ex_mem_alu_result;
     assign dcache_write_data = ex_mem_mem_write_data;
     assign mem_read_data = dcache_read_data;
 endmodule
 
 module write_back (
     input [31:0] mem_wb_mem_read_data, mem_wb_alu_result,
-    input [17:0] mem_wb_pc_plus_4,
+    input [31:0] mem_wb_pc_plus_4,
     input mem_wb_mem_to_reg, mem_wb_jal, mem_wb_jalr,
     output [31:0] mem_wb_write_data
 );
-    assign mem_wb_write_data = (mem_wb_jal || mem_wb_jalr) ? {14'b0, mem_wb_pc_plus_4} :
+    assign mem_wb_write_data = (mem_wb_jal || mem_wb_jalr) ? mem_wb_pc_plus_4 :
                                 mem_wb_mem_to_reg ? mem_wb_mem_read_data : mem_wb_alu_result;
 endmodule
 
@@ -278,11 +278,15 @@ module if_id_register (
     input clk, reset,
     input icache_stall, dcache_stall, md_alu_stall, load_use_stall, flush, riscv_start, riscv_done,
     input [31:0] instr,
-    input [17:0] pc_plus_4, pc_in,
+    input [31:0] pc_plus_4, pc_in,
     input predict_taken, btb_hit,
+    input [9:0] bimodal_idx, gshare_idx,
+    input bimodal_pred, gshare_pred,
     output reg [31:0] if_id_instr,
-    output reg [17:0] if_id_pc_plus_4, if_id_pc_in,
-    output reg if_id_predict_taken, if_id_btb_hit
+    output reg [31:0] if_id_pc_plus_4, if_id_pc_in,
+    output reg if_id_predict_taken, if_id_btb_hit,
+    output reg [9:0] if_id_bimodal_idx, if_id_gshare_idx,
+    output reg if_id_bimodal_pred, if_id_gshare_pred
 );
     always @(posedge clk) begin
         if (reset) begin
@@ -291,6 +295,10 @@ module if_id_register (
             if_id_pc_plus_4 <= 0;
             if_id_predict_taken <= 0;
             if_id_btb_hit <= 0;
+            if_id_bimodal_idx <= 0;
+            if_id_gshare_idx <= 0;
+            if_id_bimodal_pred <= 0;
+            if_id_gshare_pred <= 0;
         end 
         else if (riscv_start && !riscv_done) begin            
             // ?U TIÊN 1: Freeze (khi các t?ng sau b? k?t)
@@ -305,6 +313,10 @@ module if_id_register (
                 if_id_pc_plus_4 <= 0;
                 if_id_predict_taken <= 0;
                 if_id_btb_hit <= 0;
+                if_id_bimodal_idx <= 0;
+                if_id_gshare_idx <= 0;
+                if_id_bimodal_pred <= 0;
+                if_id_gshare_pred <= 0;
             end
             // BÌNH TH??NG
             else begin
@@ -313,6 +325,10 @@ module if_id_register (
                 if_id_pc_plus_4 <= pc_plus_4;
                 if_id_predict_taken <= predict_taken;
                 if_id_btb_hit <= btb_hit;
+                if_id_bimodal_idx <= bimodal_idx;
+                if_id_gshare_idx <= gshare_idx;
+                if_id_bimodal_pred <= bimodal_pred;
+                if_id_gshare_pred <= gshare_pred;
             end
         end
     end
@@ -321,24 +337,28 @@ endmodule
 module id_ex_register (
     input clk, reset,
     input dcache_stall, md_alu_stall, load_use_stall, flush, riscv_start, riscv_done,
-    input [17:0] if_id_pc_plus_4, if_id_pc_in,
+    input [31:0] if_id_pc_plus_4, if_id_pc_in,
     input [2:0] funct3,
     input [31:0] read_data1, read_data2, ext_imm, if_id_instr,
     input [4:0] rs1, rs2, rd,
     input reg_write, alu_src, mem_write, mem_read, mem_to_reg, branch, jal, jalr, lui, auipc, mem_unsigned,
     input [1:0] mem_size,
     input [3:0] alu_ctrl,
-    input [17:0] branch_target, jal_target,
+    input [31:0] branch_target, jal_target,
     input if_id_predict_taken, if_id_btb_hit, ecall,
-    output reg [17:0] id_ex_pc_plus_4, id_ex_pc_in,
+    input [9:0] if_id_bimodal_idx, if_id_gshare_idx,
+    input if_id_bimodal_pred, if_id_gshare_pred,
+    output reg [31:0] id_ex_pc_plus_4, id_ex_pc_in,
     output reg [2:0] id_ex_funct3,
     output reg [31:0] id_ex_read_data1, id_ex_read_data2, id_ex_ext_imm, id_ex_instr,
     output reg [4:0] id_ex_rs1, id_ex_rs2, id_ex_rd,
     output reg id_ex_reg_write, id_ex_alu_src, id_ex_mem_write, id_ex_mem_read, id_ex_mem_to_reg, id_ex_branch, id_ex_jal, id_ex_jalr, id_ex_lui, id_ex_auipc, id_ex_mem_unsigned,
     output reg [1:0] id_ex_mem_size,
     output reg [3:0] id_ex_alu_ctrl,
-    output reg [17:0] id_ex_branch_target, id_ex_jal_target,
+    output reg [31:0] id_ex_branch_target, id_ex_jal_target,
     output reg id_ex_predict_taken, id_ex_btb_hit, id_ex_ecall,
+    output reg [9:0] id_ex_bimodal_idx, id_ex_gshare_idx,
+    output reg id_ex_bimodal_pred, id_ex_gshare_pred,
     // Mul-div signals
     input md_type,
     input [2:0] md_operation,
@@ -373,6 +393,10 @@ module id_ex_register (
             id_ex_jal_target <= 0;
             id_ex_predict_taken <= 0;
             id_ex_btb_hit <= 0;
+            id_ex_bimodal_idx <= 0;
+            id_ex_gshare_idx <= 0;
+            id_ex_bimodal_pred <= 0;
+            id_ex_gshare_pred <= 0;
             id_ex_instr <= 0;
             id_ex_ecall <= 0;
             id_ex_md_type <= 0;
@@ -396,6 +420,10 @@ module id_ex_register (
                 id_ex_pc_in <= 0;
                 id_ex_predict_taken <= 0;
                 id_ex_btb_hit <= 0;
+                id_ex_bimodal_idx <= 0;
+                id_ex_gshare_idx <= 0;
+                id_ex_bimodal_pred <= 0;
+                id_ex_gshare_pred <= 0;
                 id_ex_instr <= 0;
                 id_ex_md_type <= 0; // T?t tín hi?u MDU ?? tránh ch?y nh?m
             end
@@ -418,6 +446,10 @@ module id_ex_register (
                 id_ex_pc_in <= 0;
                 id_ex_predict_taken <= 0;
                 id_ex_btb_hit <= 0;
+                id_ex_bimodal_idx <= 0;
+                id_ex_gshare_idx <= 0;
+                id_ex_bimodal_pred <= 0;
+                id_ex_gshare_pred <= 0;
                 id_ex_instr <= 0;
                 id_ex_md_type <= 0;
             end 
@@ -450,6 +482,10 @@ module id_ex_register (
                 id_ex_alu_ctrl <= alu_ctrl;
                 id_ex_predict_taken <= if_id_predict_taken;
                 id_ex_btb_hit <= if_id_btb_hit;
+                id_ex_bimodal_idx <= if_id_bimodal_idx;
+                id_ex_gshare_idx <= if_id_gshare_idx;
+                id_ex_bimodal_pred <= if_id_bimodal_pred;
+                id_ex_gshare_pred <= if_id_gshare_pred;
                 id_ex_instr <= if_id_instr;
                 id_ex_ecall <= ecall;
                 id_ex_md_type <= md_type;
@@ -463,20 +499,24 @@ module ex_mem_register (
     input clk, reset,
     input dcache_stall, md_alu_stall, flush, riscv_start, riscv_done,
     input [31:0] alu_result, id_ex_ext_imm, id_ex_instr,
-    input [17:0] id_ex_branch_target, id_ex_pc_plus_4, id_ex_pc_in,
+    input [31:0] id_ex_branch_target, id_ex_pc_plus_4, id_ex_pc_in,
     input [4:0] id_ex_rd,
     input id_ex_mem_write, id_ex_mem_read, id_ex_mem_to_reg, id_ex_reg_write, id_ex_branch, branch_taken, id_ex_jal, id_ex_jalr, id_ex_mem_unsigned,
     input [1:0] id_ex_mem_size,
     input [31:0] id_ex_read_data2,
     input [31:0] mem_write_data,
     input id_ex_predict_taken, id_ex_btb_hit, id_ex_ecall,
+    input [9:0] id_ex_bimodal_idx, id_ex_gshare_idx,
+    input id_ex_bimodal_pred, id_ex_gshare_pred,
     output reg [31:0] ex_mem_alu_result, ex_mem_instr,
     output reg [4:0] ex_mem_rd,
-    output reg [17:0] ex_mem_branch_target, ex_mem_pc_plus_4, ex_mem_pc_in,
+    output reg [31:0] ex_mem_branch_target, ex_mem_pc_plus_4, ex_mem_pc_in,
     output reg ex_mem_mem_write, ex_mem_mem_read, ex_mem_mem_to_reg, ex_mem_reg_write, ex_mem_branch, ex_mem_branch_taken, ex_mem_jal, ex_mem_jalr, ex_mem_mem_unsigned,
     output reg [1:0] ex_mem_mem_size,
     output reg [31:0] ex_mem_mem_write_data,
-    output reg ex_mem_predict_taken, ex_mem_btb_hit, ex_mem_ecall
+    output reg ex_mem_predict_taken, ex_mem_btb_hit, ex_mem_ecall,
+    output reg [9:0] ex_mem_bimodal_idx, ex_mem_gshare_idx,
+    output reg ex_mem_bimodal_pred, ex_mem_gshare_pred
 );
     always @(posedge clk) begin
         if (reset) begin
@@ -498,6 +538,10 @@ module ex_mem_register (
             ex_mem_mem_size <= 0;
             ex_mem_predict_taken <= 0;
             ex_mem_btb_hit <= 0;
+            ex_mem_bimodal_idx <= 0;
+            ex_mem_gshare_idx <= 0;
+            ex_mem_bimodal_pred <= 0;
+            ex_mem_gshare_pred <= 0;
             ex_mem_instr <= 0;
             ex_mem_ecall <= 0;
         end 
@@ -513,6 +557,8 @@ module ex_mem_register (
                 ex_mem_mem_to_reg <= 0; ex_mem_branch <= 0; ex_mem_jal <= 0;
                 ex_mem_jalr <= 0; ex_mem_pc_in <= 0; ex_mem_predict_taken <= 0;
                 ex_mem_btb_hit <= 0; ex_mem_instr <= 0;
+                ex_mem_bimodal_idx <= 0; ex_mem_gshare_idx <= 0;
+                ex_mem_bimodal_pred <= 0; ex_mem_gshare_pred <= 0;
             end
 
             else begin
@@ -534,6 +580,10 @@ module ex_mem_register (
                 ex_mem_mem_write_data <= mem_write_data;
                 ex_mem_predict_taken <= id_ex_predict_taken;
                 ex_mem_btb_hit <= id_ex_btb_hit;
+                ex_mem_bimodal_idx <= id_ex_bimodal_idx;
+                ex_mem_gshare_idx <= id_ex_gshare_idx;
+                ex_mem_bimodal_pred <= id_ex_bimodal_pred;
+                ex_mem_gshare_pred <= id_ex_gshare_pred;
                 ex_mem_instr <= id_ex_instr;
                 ex_mem_ecall <= id_ex_ecall;
             end
@@ -545,13 +595,13 @@ module mem_wb_register (
     input clk, reset,
     input dcache_stall, riscv_start, riscv_done,
     input [31:0] mem_read_data,
-    input [17:0] ex_mem_pc_plus_4,
+    input [31:0] ex_mem_pc_plus_4,
     input ex_mem_mem_to_reg, ex_mem_reg_write, ex_mem_jal, ex_mem_jalr,
     input [31:0] ex_mem_alu_result,
     input [4:0] ex_mem_rd,
     input ex_mem_ecall,
     output reg [31:0] mem_wb_mem_read_data,
-    output reg [17:0] mem_wb_pc_plus_4,
+    output reg [31:0] mem_wb_pc_plus_4,
     output reg mem_wb_mem_to_reg, mem_wb_reg_write, mem_wb_jal, mem_wb_jalr,
     output reg [31:0] mem_wb_alu_result,
     output reg [4:0] mem_wb_rd,
@@ -856,18 +906,28 @@ endmodule
 
 module branch_prediction_unit (
     input clk, reset,
-    input [17:0] pc_in, ex_mem_pc_in,
+    input [31:0] pc_in, ex_mem_pc_in,
     input ex_mem_branch, ex_mem_branch_taken, ex_mem_predict_taken, ex_mem_btb_hit,
-    input [17:0] ex_mem_branch_target,
+    input [31:0] ex_mem_branch_target,
+    // Tournament update signals from pipeline
+    input [9:0] ex_mem_bimodal_idx,
+    input [9:0] ex_mem_gshare_idx,
+    input ex_mem_bimodal_pred,
+    input ex_mem_gshare_pred,
+    // Outputs
     output bpu_correct, predict_taken, btb_hit, actual_taken,
-    output [17:0] predict_target
+    output [31:0] predict_target,
+    // Tournament prediction signals to pipeline
+    output [9:0] if_bimodal_idx,
+    output [9:0] if_gshare_idx,
+    output if_bimodal_pred,
+    output if_gshare_pred
 );
     assign actual_taken = ex_mem_branch && ex_mem_branch_taken;
     assign bpu_correct = (ex_mem_predict_taken == actual_taken);
     wire [1:0] update_btb = ((!ex_mem_btb_hit && ex_mem_branch && actual_taken) || 
                             (ex_mem_btb_hit && ex_mem_branch && !ex_mem_predict_taken && actual_taken)) ? 2'b01 :
                             ((ex_mem_btb_hit && !ex_mem_branch) ? 2'b10 : 2'b00);
-    wire update_bht = ex_mem_branch;
 
     branch_target_buffer BTB (
         .clk(clk),
@@ -880,37 +940,48 @@ module branch_prediction_unit (
         .btb_hit(btb_hit)
     );
 
-    branch_history_table BHT (
+    // Tournament Predictor (replaces Bimodal BHT)
+    wire tp_predict_taken;
+    tournament_predictor TP (
         .clk(clk), 
         .reset(reset),
-        .pc_in(pc_in),
-        .ex_mem_pc_in(ex_mem_pc_in),
-        .update_bht(update_bht),
-        .btb_hit(btb_hit),
-        .actual_taken(actual_taken),
-        .predict_taken(predict_taken)
+        .if_pc(pc_in),
+        .if_predict_taken(tp_predict_taken),
+        .if_bimodal_pred(if_bimodal_pred),
+        .if_gshare_pred(if_gshare_pred),
+        .if_bimodal_idx(if_bimodal_idx),
+        .if_gshare_idx(if_gshare_idx),
+        .ex_branch_en(ex_mem_branch),
+        .ex_actual_taken(actual_taken),
+        .ex_bimodal_idx(ex_mem_bimodal_idx),
+        .ex_gshare_idx(ex_mem_gshare_idx),
+        .ex_bimodal_pred(ex_mem_bimodal_pred),
+        .ex_gshare_pred(ex_mem_gshare_pred)
     );
+    
+    // Gate prediction: only predict taken if BTB has a valid target
+    assign predict_taken = btb_hit ? tp_predict_taken : 1'b0;
 endmodule
 
 module branch_target_buffer (
     input clk, reset,
-    input [17:0] pc_in, ex_mem_pc_in,
+    input [31:0] pc_in, ex_mem_pc_in,
     input [1:0] update_btb,
-    input [17:0] actual_target,
-    output [17:0] predict_target,
+    input [31:0] actual_target,
+    output [31:0] predict_target,
     output btb_hit
 );
     parameter ENTRY = 256;
     parameter INDEX = 8;
-    parameter TAG = 8;
-    parameter TARGET_ADDR = 16;
+    parameter TAG = 22;
+    parameter TARGET_ADDR = 30;
 
-    wire [15:0] lookup_address = pc_in[17:2];
-    wire [TAG-1:0] lookup_tag = lookup_address[15:8];
+    wire [29:0] lookup_address = pc_in[31:2];
+    wire [TAG-1:0] lookup_tag = lookup_address[29:8];
     wire [INDEX-1:0] lookup_index = lookup_address[7:0];
 
-    wire [15:0] update_address = ex_mem_pc_in[17:2];
-    wire [TAG-1:0] update_tag = update_address[15:8];
+    wire [29:0] update_address = ex_mem_pc_in[31:2];
+    wire [TAG-1:0] update_tag = update_address[29:8];
     wire [INDEX-1:0] update_index = update_address[7:0];
     
     reg [TAG-1:0] tags [0:ENTRY-1];
@@ -925,13 +996,13 @@ module branch_target_buffer (
         if (reset) begin
             for (i = 0; i < ENTRY; i = i + 1) begin
                 valids[i] <= 1'b0;
-                tags[i] <= 8'b0;
-                targets[i] <= 16'b0;
+                tags[i] <= {TAG{1'b0}};
+                targets[i] <= {TARGET_ADDR{1'b0}};
             end
         end else begin
             if (update_btb == 2'b01) begin // New or update entry
                 tags[update_index] <= update_tag;
-                targets[update_index] <= actual_target[17:2];
+                targets[update_index] <= actual_target[31:2];
                 valids[update_index] <= 1'b1;
             end else if (update_btb == 2'b10) begin // Clear entry
                 tags[update_index] <= 0;
@@ -942,154 +1013,120 @@ module branch_target_buffer (
     end
 endmodule
 
-module branch_history_table (
-    input clk, reset,
-    input [17:0] pc_in, ex_mem_pc_in,
-    input update_bht,
-    input btb_hit,
-    input actual_taken,
-    output predict_taken
+module tournament_predictor #(
+    parameter INDEX_BITS = 10  
+)
+(
+    input wire clk,
+    input wire reset,
+
+    // ==========================================
+    // IF Stage (Prediction)
+    // ==========================================
+    input  wire [31:0] if_pc,
+    output wire        if_predict_taken,
+    
+    output wire        if_bimodal_pred,   
+    output wire        if_gshare_pred,    
+
+    output wire [INDEX_BITS-1:0] if_bimodal_idx,
+    output wire [INDEX_BITS-1:0] if_gshare_idx,
+
+    // ==========================================
+    // EX/MEM Stage (Update)
+    // ==========================================
+    input  wire        ex_branch_en,
+    input  wire        ex_actual_taken,
+    
+    input  wire [INDEX_BITS-1:0] ex_bimodal_idx,
+    input  wire [INDEX_BITS-1:0] ex_gshare_idx,
+    input  wire        ex_bimodal_pred,
+    input  wire        ex_gshare_pred
 );
-    parameter ENTRY = 64;
-    parameter INDEX = 6;
-    parameter PREDICT = 2;
 
-    wire [5:0] address = ex_mem_pc_in[7:2];
-    wire [INDEX-1:0] index = address[5:0];
+    localparam TABLE_SIZE = 1 << INDEX_BITS;
+
+    // 2-bit saturating counter states (generic for all PHTs)
+    // For bimodal/gshare PHT: 0 direction = Not Taken, 1 direction = Taken
+    // For choice PHT:         0 direction = Bimodal,   1 direction = Gshare
+    localparam STRONG_0 = 2'b00;
+    localparam WEAK_0   = 2'b01;
+    localparam WEAK_1   = 2'b10;
+    localparam STRONG_1 = 2'b11;
+
+    // 3 PHT tables and GHR
+    reg [1:0] bimodal_pht [0:TABLE_SIZE-1];
+    reg [1:0] gshare_pht  [0:TABLE_SIZE-1];
+    reg [1:0] choice_pht  [0:TABLE_SIZE-1]; // bit[1]: 0 = choose Bimodal, 1 = choose Gshare
     
-    reg [PREDICT-1:0] predicts [0:ENTRY-1];
+    reg [INDEX_BITS-1:0] ghr;
 
-    assign predict_taken = !btb_hit ? 1'b0 : (predicts[pc_in[7:2]] == 2'b10 || predicts[pc_in[7:2]] == 2'b11) ? 1'b1 : 1'b0;
-
-    reg [INDEX-1:0] prev_index = 0;
-    reg prev_update_bht = 0;
-    reg prev_actual_taken = 0;
-    
     integer i;
+
+    // ==========================================
+    // IF Stage Logic (Read & Predict)
+    // ==========================================
+    
+    assign if_bimodal_idx = if_pc[INDEX_BITS+1 : 2];
+    assign if_gshare_idx  = if_pc[INDEX_BITS+1 : 2] ^ ghr;
+    
+    wire [INDEX_BITS-1:0] if_choice_idx = if_pc[INDEX_BITS+1 : 2];
+
+    assign if_bimodal_pred = bimodal_pht[if_bimodal_idx][1];
+    assign if_gshare_pred  = gshare_pht[if_gshare_idx][1];
+    
+    wire choice_bit = choice_pht[if_choice_idx][1]; // 0 = Bimodal, 1 = Gshare
+
+    assign if_predict_taken = choice_bit ? if_gshare_pred : if_bimodal_pred;
+
+    // ==========================================
+    // EX/MEM Stage Logic (Update)
+    // ==========================================
+    wire [INDEX_BITS-1:0] ex_choice_idx = ex_bimodal_idx;
+    
     always @(posedge clk) begin
         if (reset) begin
-            for (i = 0; i < ENTRY; i = i + 1) begin
-                predicts[i] <= 2'b10; // Reset to weakly taken
-            end 
-        end else if (update_bht) begin
-            if (index == prev_index && update_bht == prev_update_bht && actual_taken == prev_actual_taken) begin
-
+            ghr <= 0;
+            for (i = 0; i < TABLE_SIZE; i = i + 1) begin
+                bimodal_pht[i] <= WEAK_0;
+                gshare_pht[i]  <= WEAK_0;
+                choice_pht[i]  <= WEAK_0; // Init: slightly favor Bimodal
+            end
+        end else if (ex_branch_en) begin
+            
+            // 1. Update Bimodal PHT
+            if (ex_actual_taken) begin
+                if (bimodal_pht[ex_bimodal_idx] != STRONG_1) bimodal_pht[ex_bimodal_idx] <= bimodal_pht[ex_bimodal_idx] + 1;
             end else begin
-                if (actual_taken) begin
-                    if (predicts[index] != 2'b11) begin
-                        predicts[index] <= predicts[index] + 1;
-                    end
-                end else if (!actual_taken) begin
-                    if (predicts[index] != 2'b00) begin
-                        predicts[index] <= predicts[index] - 1;
-                    end
+                if (bimodal_pht[ex_bimodal_idx] != STRONG_0) bimodal_pht[ex_bimodal_idx] <= bimodal_pht[ex_bimodal_idx] - 1;
+            end
+
+            // 2. Update Gshare PHT
+            if (ex_actual_taken) begin
+                if (gshare_pht[ex_gshare_idx] != STRONG_1) gshare_pht[ex_gshare_idx] <= gshare_pht[ex_gshare_idx] + 1;
+            end else begin
+                if (gshare_pht[ex_gshare_idx] != STRONG_0) gshare_pht[ex_gshare_idx] <= gshare_pht[ex_gshare_idx] - 1;
+            end
+
+            // 3. Update Choice PHT (arbiter: who was correct?)
+            if (ex_bimodal_pred != ex_gshare_pred) begin
+                if (ex_gshare_pred == ex_actual_taken) begin
+                    // Gshare correct -> increase trust in Gshare (toward STRONG_1)
+                    if (choice_pht[ex_choice_idx] != STRONG_1) choice_pht[ex_choice_idx] <= choice_pht[ex_choice_idx] + 1;
+                end else begin
+                    // Bimodal correct -> decrease trust in Gshare (toward STRONG_0)
+                    if (choice_pht[ex_choice_idx] != STRONG_0) choice_pht[ex_choice_idx] <= choice_pht[ex_choice_idx] - 1;
                 end
             end
+
+            // 4. Update GHR
+            ghr <= {ghr[INDEX_BITS-2:0], ex_actual_taken};
         end
     end
 
-    always @(posedge clk) begin
-        if (reset) begin
-            prev_index <= 0;
-            prev_update_bht <= 0;
-            prev_actual_taken <= 0;
-        end else begin
-            prev_index <= index;
-            prev_update_bht <= update_bht;
-            prev_actual_taken <= actual_taken;
-        end
-    end
 endmodule
 
-module instruction_memory (
-    input clk,
-    input reset,
-    input flush,
-    input mem_read_req,
-    input [17:0] mem_addr,
-    output [127:0] mem_read_data,
-    output reg mem_read_valid
-);
-    (* ram_style = "block" *) reg [31:0] imem [0:65535]; // 256KB
-    integer i;
-    initial begin
-        for (i = 0; i < 65536; i = i + 1) begin
-            imem[i] = 32'b0;
-        end
-        $readmemh("imem.mem", imem);
-        $display("GOLDEN MEMORY DUMP: addr0=%h, addr32768=%h", imem[0], imem[32768]);
-    end
-
-    reg [31:0] data_0, data_1, data_2, data_3;
-
-    always @(posedge clk) begin
-        if (reset || flush) begin
-            mem_read_valid <= 1'b0;
-        end else begin
-            mem_read_valid <= mem_read_req; // latency = 1
-            if (mem_read_req) begin
-                data_0 <= imem[mem_addr[17:2]];
-                data_1 <= imem[mem_addr[17:2] + 1];
-                data_2 <= imem[mem_addr[17:2] + 2];
-                data_3 <= imem[mem_addr[17:2] + 3];
-            end
-        end
-    end
-
-    assign mem_read_data = {data_3, data_2, data_1, data_0};
-endmodule
-
-
-module data_memory (
-    input clk,
-    input reset,
-    input mem_read_req,
-    input mem_write_req,
-    input [3:0] mem_write_mask,
-    input [17:0] mem_addr,
-    input [127:0] mem_write_data,
-    output [127:0] mem_read_data,
-    output reg mem_read_valid,
-    output reg mem_write_back_valid
-);
-    (* ram_style = "block" *) reg [31:0] dmem [0:65535];
-    integer i;
-    initial begin
-        for (i = 0; i < 65536; i = i + 1) begin
-            dmem[i] = 32'b0;
-        end
-        $readmemh("dmem.mem", dmem);
-    end
-
-    wire [15:0] block_base_idx = {mem_addr[17:4], 2'b00};
-    reg [31:0] data_0, data_1, data_2, data_3;
-
-    always @(posedge clk) begin
-        if (reset) begin
-            mem_read_valid <= 1'b0;
-            mem_write_back_valid <= 1'b0;
-        end else begin
-            mem_read_valid <= mem_read_req;          // latency = 1
-            mem_write_back_valid <= mem_write_req;   // latency = 1
-
-            if (mem_write_req) begin
-                if (mem_write_mask[0]) dmem[block_base_idx]     <= mem_write_data[31:0];
-                if (mem_write_mask[1]) dmem[block_base_idx + 1] <= mem_write_data[63:32];
-                if (mem_write_mask[2]) dmem[block_base_idx + 2] <= mem_write_data[95:64];
-                if (mem_write_mask[3]) dmem[block_base_idx + 3] <= mem_write_data[127:96];
-            end
-
-            if (mem_read_req) begin
-                data_0 <= dmem[block_base_idx];
-                data_1 <= dmem[block_base_idx + 1];
-                data_2 <= dmem[block_base_idx + 2];
-                data_3 <= dmem[block_base_idx + 3];
-            end
-        end
-    end
-
-    assign mem_read_data = {data_3, data_2, data_1, data_0};
-endmodule
+// instruction_memory and data_memory modules removed - using unified AXI RAM
 
 module register_file (
     input clk, reset,
@@ -1140,23 +1177,46 @@ module instruction_cache (
     input flush,
     input predict_taken,
     input btb_hit,
-    input [17:0] predict_target,
+    input [31:0] predict_target,
     input cpu_read_req,
-    input [17:0] cpu_addr,
-    input [127:0] mem_read_data,
-    input mem_read_valid,
-    output reg mem_read_req,
-    output reg [17:0] mem_addr,
+    input [31:0] cpu_addr,
     output reg [31:0] cpu_read_data,
     output reg icache_hit,
-    output reg icache_stall
+    output reg icache_stall,
+    
+    // AXI Read Address Channel
+    output wire [3:0]  m_axi_arid,
+    output reg  [31:0] m_axi_araddr,
+    output wire [7:0]  m_axi_arlen,
+    output wire [2:0]  m_axi_arsize,
+    output wire [1:0]  m_axi_arburst,
+    output reg         m_axi_arvalid,
+    input  wire        m_axi_arready,
+    output wire [3:0]  m_axi_arcache,
+    output wire [2:0]  m_axi_arprot,
+    
+    // AXI Read Data Channel
+    input  wire [3:0]  m_axi_rid,
+    input  wire [31:0] m_axi_rdata,
+    input  wire [1:0]  m_axi_rresp,
+    input  wire        m_axi_rlast,
+    input  wire        m_axi_rvalid,
+    output reg         m_axi_rready
 );
     parameter integer CACHE_SIZE_BYTES = 8192;
     parameter integer LINE_BYTES = 16;
     parameter integer WAYS = 2;
     parameter integer SETS = CACHE_SIZE_BYTES / (LINE_BYTES * WAYS); // 256 sets
     parameter integer INDEX_BITS = 8;
-    parameter integer TAG_BITS = 6;
+    parameter integer TAG_BITS = 20;  // 32 - 8 - 4 = 20 bits for tag
+
+    // AXI constants
+    assign m_axi_arid    = 4'b0000;   // ICache ID = 0
+    assign m_axi_arlen   = 8'd3;      // 4 beats (128 bits = 4 x 32 bits)
+    assign m_axi_arcache = 4'b0011;   // Normal Non-cacheable Bufferable
+    assign m_axi_arprot  = 3'b000;
+    assign m_axi_arsize  = 3'b010;    // 4 bytes per beat
+    assign m_axi_arburst = 2'b01;     // INCR burst
 
     reg                 valid1 [0:SETS-1];
     reg                 valid2 [0:SETS-1];
@@ -1166,24 +1226,28 @@ module instruction_cache (
     reg [127:0]         data2  [0:SETS-1];
     reg                 plru   [0:SETS-1];
 
-    reg [17:0] miss_addr;
+    reg [31:0] miss_addr;
     reg        miss_way;
-    reg [13:0] pf_addr_reg;
+    reg [27:0] pf_addr_reg;  // Line address for prefetch
 
     reg        pb_valid;
-    reg [13:0] pb_addr;
+    reg [27:0] pb_addr;
     reg [127:0] pb_data;
 
-    localparam IDLE          = 2'b00;
-    localparam MISS_WAIT     = 2'b01;
-    localparam PREFETCH_WAIT = 2'b10;
+    localparam IDLE          = 3'b000;
+    localparam AR_REQ        = 3'b001;
+    localparam R_WAIT        = 3'b010;
+    localparam PF_AR_REQ     = 3'b011;
+    localparam PF_R_WAIT     = 3'b100;
 
-    reg [1:0] state, next_state;
+    reg [2:0] state, next_state;
+    reg [127:0] fetch_buffer;
+    reg [1:0] beat_count;
 
-    wire [TAG_BITS-1:0]  req_tag      = cpu_addr[17:12];
+    wire [TAG_BITS-1:0]  req_tag      = cpu_addr[31:12];
     wire [INDEX_BITS-1:0] req_index   = cpu_addr[11:4];
     wire [1:0]            req_word    = cpu_addr[3:2];
-    wire [13:0]           req_line    = cpu_addr[17:4];
+    wire [27:0]           req_line    = cpu_addr[31:4];
 
     wire way0_hit = valid1[req_index] && (tag1[req_index] == req_tag);
     wire way1_hit = valid2[req_index] && (tag2[req_index] == req_tag);
@@ -1194,11 +1258,11 @@ module instruction_cache (
                        !valid2[req_index] ? 1'b1 :
                        plru[req_index];
 
-    wire [13:0] seq_pf_line = req_line + 14'd1;
-    wire [13:0] br_pf_line  = predict_target[17:4];
+    wire [27:0] seq_pf_line = req_line + 28'd1;
+    wire [27:0] br_pf_line  = predict_target[31:4];
     wire use_branch_pf = predict_taken && btb_hit;
-    wire [13:0] pf_candidate_line = use_branch_pf ? br_pf_line : seq_pf_line;
-    wire [TAG_BITS-1:0] pf_candidate_tag = pf_candidate_line[13:8];
+    wire [27:0] pf_candidate_line = use_branch_pf ? br_pf_line : seq_pf_line;
+    wire [TAG_BITS-1:0] pf_candidate_tag = pf_candidate_line[27:8];
     wire [INDEX_BITS-1:0] pf_candidate_index = pf_candidate_line[7:0];
     wire pf_line_in_cache = (valid1[pf_candidate_index] && (tag1[pf_candidate_index] == pf_candidate_tag)) ||
                             (valid2[pf_candidate_index] && (tag2[pf_candidate_index] == pf_candidate_tag));
@@ -1235,12 +1299,14 @@ module instruction_cache (
     always @(posedge clk) begin
         if (reset) begin
             state <= IDLE;
-            miss_addr <= 18'b0;
+            miss_addr <= 32'b0;
             miss_way <= 1'b0;
-            pf_addr_reg <= 14'b0;
+            pf_addr_reg <= 28'b0;
             pb_valid <= 1'b0;
-            pb_addr <= 14'b0;
+            pb_addr <= 28'b0;
             pb_data <= 128'b0;
+            fetch_buffer <= 128'b0;
+            beat_count <= 2'b0;
             for (i = 0; i < SETS; i = i + 1) begin
                 valid1[i] <= 1'b0;
                 valid2[i] <= 1'b0;
@@ -1250,16 +1316,23 @@ module instruction_cache (
                 data2[i] <= 128'b0;
                 plru[i] <= 1'b0;
             end
-        end else if (flush) begin
-            state <= IDLE;
-            miss_addr <= 18'b0;
-            miss_way <= 1'b0;
-            pf_addr_reg <= 14'b0;
-            pb_valid <= 1'b0;
-            pb_addr <= 14'b0;
-            pb_data <= 128'b0;
         end else begin
             state <= next_state;
+
+            // Beat counter for burst read
+            if (state == R_WAIT || state == PF_R_WAIT) begin
+                if (m_axi_rvalid && m_axi_rready) begin
+                    beat_count <= beat_count + 1;
+                    case (beat_count)
+                        2'b00: fetch_buffer[31:0]   <= m_axi_rdata;
+                        2'b01: fetch_buffer[63:32]  <= m_axi_rdata;
+                        2'b10: fetch_buffer[95:64]  <= m_axi_rdata;
+                        2'b11: fetch_buffer[127:96] <= m_axi_rdata;
+                    endcase
+                end
+            end else begin
+                beat_count <= 2'b0;
+            end
 
             if (state == IDLE && cpu_read_req && !cache_hit && !pb_hit) begin
                 miss_addr <= cpu_addr;
@@ -1291,15 +1364,21 @@ module instruction_cache (
             if (pb_fill_en) begin
                 pb_valid <= 1'b1;
                 pb_addr <= pf_addr_reg;
-                pb_data <= mem_read_data;
+                pb_data <= {m_axi_rdata, fetch_buffer[95:0]};
+                
             end
         end
     end
 
+    always @(posedge clk) begin
+        // if (icache_stall) $display("[ICache] Stall! state=%0d next_state=%0d req_line=%h addr=%h req=%b", state, next_state, cpu_addr[31:4], cpu_addr, cpu_read_req);
+    end
+
     always @(*) begin
         next_state = state;
-        mem_read_req = 1'b0;
-        mem_addr = 18'b0;
+        m_axi_araddr = 32'b0;
+        m_axi_arvalid = 1'b0;
+        m_axi_rready = 1'b0;
         cpu_read_data = 32'b0;
         icache_hit = 1'b0;
         icache_stall = 1'b0;
@@ -1315,9 +1394,8 @@ module instruction_cache (
         pb_fill_en = 1'b0;
         pb_clear_en = 1'b0;
 
-        if (flush) begin
-            next_state = IDLE;
-            icache_stall = 1'b1;
+        if (1'b0) begin
+            // flush logic removed from FSM
         end else case (state)
             IDLE: begin
                 if (cpu_read_req) begin
@@ -1330,9 +1408,7 @@ module instruction_cache (
                         cache_touch_index = req_index;
 
                         if (!flush && prefetch_needed) begin
-                            mem_read_req = 1'b1;
-                            mem_addr = {pf_candidate_line, 4'b0000};
-                            next_state = PREFETCH_WAIT;
+                            next_state = PF_AR_REQ;
                         end
                     end else if (pb_hit) begin
                         icache_hit = 1'b1;
@@ -1345,58 +1421,77 @@ module instruction_cache (
                         pb_clear_en = 1'b1;
 
                         if (!flush && prefetch_needed) begin
-                            mem_read_req = 1'b1;
-                            mem_addr = {pf_candidate_line, 4'b0000};
-                            next_state = PREFETCH_WAIT;
+                            next_state = PF_AR_REQ;
                         end
                     end else begin
                         icache_stall = 1'b1;
-                        mem_read_req = 1'b1;
-                        mem_addr = {req_line, 4'b0000};
-                        next_state = MISS_WAIT;
+                        next_state = AR_REQ;
                     end
                 end
             end
 
-            MISS_WAIT: begin
+            AR_REQ: begin
                 icache_stall = 1'b1;
-                if (mem_read_valid) begin
+                m_axi_araddr = {miss_addr[31:4], 4'b0000};
+                m_axi_arvalid = 1'b1;
+                if (m_axi_arready) next_state = R_WAIT;
+            end
+
+            R_WAIT: begin
+                icache_stall = 1'b1;
+                m_axi_rready = 1'b1;
+                if (m_axi_rvalid && m_axi_rlast) begin
+                    // Always write the fetched line into cache (useful data)
                     cache_write_en = 1'b1;
                     cache_write_way = miss_way;
                     cache_write_index = miss_addr[11:4];
-                    cache_write_tag = miss_addr[17:12];
-                    cache_write_line = mem_read_data;
-                    cpu_read_data = select_word_from_line(mem_read_data, miss_addr[3:2]);
-                    icache_hit = 1'b1;
-                    icache_stall = 1'b0;
+                    cache_write_tag = miss_addr[31:12];
+                    cache_write_line = {m_axi_rdata, fetch_buffer[95:0]};
+                    
+                    // Only deliver data if the address still matches
+                    // (flush may have redirected PC to a different address)
+                    if (miss_addr[31:4] == cpu_addr[31:4]) begin
+                        cpu_read_data = select_word_from_line({m_axi_rdata, fetch_buffer[95:0]}, cpu_addr[3:2]);
+                        icache_hit = 1'b1;
+                        icache_stall = 1'b0;
+                    end
                     next_state = IDLE;
                 end
             end
 
-            PREFETCH_WAIT: begin
+            PF_AR_REQ: begin
                 if (cpu_read_req) begin
                     if (cache_hit) begin
                         icache_hit = 1'b1;
                         cpu_read_data = way0_hit ? select_word_from_line(data1[req_index], req_word)
                                                  : select_word_from_line(data2[req_index], req_word);
-                        cache_touch_en = 1'b1;
-                        cache_touch_way = way1_hit;
-                        cache_touch_index = req_index;
                     end else if (pb_hit) begin
                         icache_hit = 1'b1;
                         cpu_read_data = select_word_from_line(pb_data, req_word);
-                        cache_write_en = 1'b1;
-                        cache_write_way = replace_way;
-                        cache_write_index = req_index;
-                        cache_write_tag = req_tag;
-                        cache_write_line = pb_data;
-                        pb_clear_en = 1'b1;
                     end else begin
                         icache_stall = 1'b1;
                     end
                 end
+                m_axi_araddr = {pf_addr_reg, 4'b0000};
+                m_axi_arvalid = 1'b1;
+                if (m_axi_arready) next_state = PF_R_WAIT;
+            end
 
-                if (mem_read_valid) begin
+            PF_R_WAIT: begin
+                if (cpu_read_req) begin
+                    if (cache_hit) begin
+                        icache_hit = 1'b1;
+                        cpu_read_data = way0_hit ? select_word_from_line(data1[req_index], req_word)
+                                                 : select_word_from_line(data2[req_index], req_word);
+                    end else if (pb_hit) begin
+                        icache_hit = 1'b1;
+                        cpu_read_data = select_word_from_line(pb_data, req_word);
+                    end else begin
+                        icache_stall = 1'b1;
+                    end
+                end
+                m_axi_rready = 1'b1;
+                if (m_axi_rvalid && m_axi_rlast) begin
                     pb_fill_en = 1'b1;
                     next_state = IDLE;
                 end
@@ -1412,30 +1507,67 @@ endmodule
 module data_cache (
     input clk,
     input reset,
+    
+    // CPU interface
     input cpu_read_req,
     input cpu_write_req,
-    input [17:0] cpu_addr,
-    input [127:0] mem_read_data,
+    input [31:0] cpu_addr,
     input [31:0] cpu_write_data,
     input mem_unsigned,
     input [1:0] mem_size,
-    input mem_read_valid,
-    input mem_write_back_valid,
-    output reg mem_read_req,
-    output reg mem_write_req,
-    output reg [17:0] mem_addr,
     output reg [31:0] cpu_read_data,
-    output reg [127:0] mem_write_data,
-    output reg [3:0] mem_write_mask,
     output reg dcache_hit,
-    output reg dcache_stall
+    output reg dcache_stall,
+    
+    // AXI Master Read Address Channel
+    output reg [3:0] m_axi_arid,
+    output reg [31:0] m_axi_araddr,
+    output reg [7:0] m_axi_arlen,
+    output reg [2:0] m_axi_arsize,
+    output reg [1:0] m_axi_arburst,
+    output reg m_axi_arvalid,
+    input m_axi_arready,
+    output reg [3:0] m_axi_arcache,
+    output reg [2:0] m_axi_arprot,
+    
+    // AXI Master Read Data Channel
+    input [3:0] m_axi_rid,
+    input [31:0] m_axi_rdata,
+    input [1:0] m_axi_rresp,
+    input m_axi_rlast,
+    input m_axi_rvalid,
+    output reg m_axi_rready,
+    
+    // AXI Master Write Address Channel
+    output reg [3:0] m_axi_awid,
+    output reg [31:0] m_axi_awaddr,
+    output reg [7:0] m_axi_awlen,
+    output reg [2:0] m_axi_awsize,
+    output reg [1:0] m_axi_awburst,
+    output reg m_axi_awvalid,
+    input m_axi_awready,
+    output reg [3:0] m_axi_awcache,
+    output reg [2:0] m_axi_awprot,
+    
+    // AXI Master Write Data Channel
+    output reg [31:0] m_axi_wdata,
+    output reg [3:0] m_axi_wstrb,
+    output reg m_axi_wlast,
+    output reg m_axi_wvalid,
+    input m_axi_wready,
+    
+    // AXI Master Write Response Channel
+    input [3:0] m_axi_bid,
+    input [1:0] m_axi_bresp,
+    input m_axi_bvalid,
+    output reg m_axi_bready
 );
     parameter integer CACHE_SIZE_BYTES = 8192;
     parameter integer LINE_BYTES = 16;
     parameter integer WAYS = 4;
     parameter integer SETS = CACHE_SIZE_BYTES / (LINE_BYTES * WAYS); // 128 sets
     parameter integer INDEX_BITS = 7;
-    parameter integer TAG_BITS = 7;
+    parameter integer TAG_BITS = 21;  // For 32-bit addresses: 32 - 7 (index) - 4 (offset) = 21
     parameter integer WBUF_ENTRIES = 8;
     localparam integer WBUF_INDEX_BITS = 3;
 
@@ -1445,44 +1577,54 @@ module data_cache (
     reg [127:0] data1 [0:SETS-1], data2 [0:SETS-1], data3 [0:SETS-1], data4 [0:SETS-1];
     reg [2:0] plru [0:SETS-1];
 
-    localparam IDLE = 1'b0, MEM_READ = 1'b1;
-    reg state, next_state;
+    // Main FSM states
+    localparam [2:0] IDLE     = 3'b000,
+                     AR_REQ   = 3'b001,
+                     R_WAIT   = 3'b010;
+    reg [2:0] state, next_state;
 
-    localparam CONS_IDLE = 1'b0, CONS_WRITE = 1'b1;
-    reg cons_state, cons_next_state;
+    // Consumer FSM states (for write buffer drain via AXI)
+    localparam [2:0] CONS_IDLE  = 3'b000,
+                     AW_REQ     = 3'b001,
+                     W_REQ      = 3'b010,
+                     B_WAIT     = 3'b011;
+    reg [2:0] cons_state, cons_next_state;
 
-    reg req_sent;
-    reg cons_req_sent;
+    // AXI burst state
+    reg [1:0] beat_count;
+    reg [127:0] fetch_buffer;
+    reg [1:0] cons_beat_count;
+    reg cons_aw_done;
 
     reg miss_is_write;
-    reg [17:0] miss_addr;
+    reg [31:0] miss_addr;
     reg [31:0] miss_wdata;
     reg [1:0] miss_size;
     reg miss_unsigned;
     reg [1:0] miss_target_way;
 
-    // {addr[17:0], mask[3:0], data[127:0]}
-    reg [149:0] wbuf_mem [0:WBUF_ENTRIES-1];
+    // Write buffer entry: {addr[31:0], mask[3:0], data[127:0]} = 164 bits
+    reg [163:0] wbuf_mem [0:WBUF_ENTRIES-1];
     reg [WBUF_INDEX_BITS:0] wbuf_wptr, wbuf_rptr;
     reg [WBUF_ENTRIES-1:0] wbuf_valid;
     reg wbuf_push, wbuf_pop;
-    reg [149:0] wbuf_wdata;
+    reg [163:0] wbuf_wdata;
 
     wire wbuf_full = (wbuf_wptr[WBUF_INDEX_BITS] != wbuf_rptr[WBUF_INDEX_BITS]) &&
                      (wbuf_wptr[WBUF_INDEX_BITS-1:0] == wbuf_rptr[WBUF_INDEX_BITS-1:0]);
     wire wbuf_empty = (wbuf_wptr == wbuf_rptr);
-    wire [149:0] wbuf_head = wbuf_mem[wbuf_rptr[WBUF_INDEX_BITS-1:0]];
-    wire [17:0]  wbuf_head_addr = wbuf_head[149:132];
+    wire [163:0] wbuf_head = wbuf_mem[wbuf_rptr[WBUF_INDEX_BITS-1:0]];
+    wire [31:0]  wbuf_head_addr = wbuf_head[163:132];
     wire [3:0]   wbuf_head_mask = wbuf_head[131:128];
     wire [127:0] wbuf_head_data = wbuf_head[127:0];
 
-    wire [TAG_BITS-1:0] tag = cpu_addr[17:11];
+    wire [TAG_BITS-1:0] tag = cpu_addr[31:11];
     wire [INDEX_BITS-1:0] index = cpu_addr[10:4];
     wire [1:0] word_sel = cpu_addr[3:2];
     wire [1:0] byte_offset = cpu_addr[1:0];
-    wire [17:0] line_addr = {cpu_addr[17:4], 4'b0000};
-    wire [17:0] word_aligned_addr = {cpu_addr[17:2], 2'b00};
-    wire [17:0] wbuf_search_addr = (state == MEM_READ && miss_is_write) ? {miss_addr[17:4], 4'b0000} : line_addr;
+    wire [31:0] line_addr = {cpu_addr[31:4], 4'b0000};
+    wire [31:0] word_aligned_addr = {cpu_addr[31:2], 2'b00};
+    wire [31:0] wbuf_search_addr = (state == R_WAIT && miss_is_write) ? {miss_addr[31:4], 4'b0000} : line_addr;
 
     wire line_hit0 = valid1[index] && (tag1[index] == tag);
     wire line_hit1 = valid2[index] && (tag2[index] == tag);
@@ -1680,10 +1822,15 @@ module data_cache (
     end
 
     always @(*) begin
-        merged_fill_line = mem_read_data;
+        // When rlast fires, fetch_buffer[127:96] hasn't updated yet (sequential).
+        // Concatenate m_axi_rdata directly as the 4th word, matching icache pattern.
+        if (state == R_WAIT && m_axi_rvalid && m_axi_rlast)
+            merged_fill_line = {m_axi_rdata, fetch_buffer[95:0]};
+        else
+            merged_fill_line = fetch_buffer;
         for (m = 0; m < WBUF_ENTRIES; m = m + 1) begin
             merge_ptr = wbuf_rptr + m;
-            if (wbuf_valid[merge_ptr[WBUF_INDEX_BITS-1:0]] && (wbuf_mem[merge_ptr[WBUF_INDEX_BITS-1:0]][149:132] == {miss_addr[17:4], 4'b0000})) begin
+            if (wbuf_valid[merge_ptr[WBUF_INDEX_BITS-1:0]] && (wbuf_mem[merge_ptr[WBUF_INDEX_BITS-1:0]][163:132] == {miss_addr[31:4], 4'b0000})) begin
                 merged_fill_line = apply_mask_to_line(merged_fill_line,
                                                      wbuf_mem[merge_ptr[WBUF_INDEX_BITS-1:0]][127:0],
                                                      wbuf_mem[merge_ptr[WBUF_INDEX_BITS-1:0]][131:128]);
@@ -1698,7 +1845,7 @@ module data_cache (
             wbuf_scan_ptr = wbuf_wptr - 1'b1 - wb;
             if (!wbuf_merge_hit &&
                 wbuf_valid[wbuf_scan_ptr[WBUF_INDEX_BITS-1:0]] &&
-                (wbuf_mem[wbuf_scan_ptr[WBUF_INDEX_BITS-1:0]][149:132] == wbuf_search_addr)) begin
+                (wbuf_mem[wbuf_scan_ptr[WBUF_INDEX_BITS-1:0]][163:132] == wbuf_search_addr)) begin
                 wbuf_merge_hit = 1'b1;
                 wbuf_merge_idx = wbuf_scan_ptr[WBUF_INDEX_BITS-1:0];
             end
@@ -1712,10 +1859,12 @@ module data_cache (
         if (reset) begin
             state <= IDLE;
             cons_state <= CONS_IDLE;
-            req_sent <= 1'b0;
-            cons_req_sent <= 1'b0;
+            beat_count <= 2'b00;
+            fetch_buffer <= 128'b0;
+            cons_beat_count <= 2'b00;
+            cons_aw_done <= 1'b0;
             miss_is_write <= 1'b0;
-            miss_addr <= 18'b0;
+            miss_addr <= 32'b0;
             miss_wdata <= 32'b0;
             miss_size <= 2'b00;
             miss_unsigned <= 1'b0;
@@ -1734,6 +1883,29 @@ module data_cache (
             state <= next_state;
             cons_state <= cons_next_state;
 
+            // Beat counter for read bursts
+            if (state == IDLE) begin
+                beat_count <= 2'b00;
+            end else if (state == R_WAIT && m_axi_rvalid && m_axi_rready) begin
+                beat_count <= beat_count + 1'b1;
+                case (beat_count)
+                    2'b00: fetch_buffer[31:0]   <= m_axi_rdata;
+                    2'b01: fetch_buffer[63:32]  <= m_axi_rdata;
+                    2'b10: fetch_buffer[95:64]  <= m_axi_rdata;
+                    2'b11: fetch_buffer[127:96] <= m_axi_rdata;
+                endcase
+            end
+
+            // Consumer beat counter for write bursts
+            if (cons_state == CONS_IDLE) begin
+                cons_beat_count <= 2'b00;
+                cons_aw_done <= 1'b0;
+            end else if (cons_state == AW_REQ && m_axi_awready && m_axi_awvalid) begin
+                cons_aw_done <= 1'b1;
+            end else if (cons_state == W_REQ && m_axi_wready && m_axi_wvalid) begin
+                cons_beat_count <= cons_beat_count + 1'b1;
+            end
+
             if (state == IDLE && cons_state == CONS_IDLE) begin
                 if (cpu_read_req && !read_hit) begin
                     miss_is_write <= 1'b0;
@@ -1751,20 +1923,6 @@ module data_cache (
                     miss_target_way <= target_way;
                 end
             end
-
-            if (state == IDLE)
-                req_sent <= 1'b0;
-            else if (state == MEM_READ && mem_read_req)
-                req_sent <= 1'b1;
-            else if (state == MEM_READ && mem_read_valid)
-                req_sent <= 1'b0;
-
-            if (cons_state == CONS_IDLE)
-                cons_req_sent <= 1'b0;
-            else if (cons_state == CONS_WRITE && mem_write_req)
-                cons_req_sent <= 1'b1;
-            else if (cons_state == CONS_WRITE && mem_write_back_valid)
-                cons_req_sent <= 1'b0;
 
             if (cache_touch_en)
                 plru[cache_touch_index] <= update_plru(plru[cache_touch_index], cache_touch_way);
@@ -1800,15 +1958,58 @@ module data_cache (
     reg [127:0] updated_line;
     reg [3:0] updated_word_valid;
     reg [127:0] fill_line_after_store;
+    
+    // Word selection from wbuf for write bursts
+    reg [31:0] cons_write_word;
+    always @(*) begin
+        case (cons_beat_count)
+            2'b00: cons_write_word = wbuf_head_data[31:0];
+            2'b01: cons_write_word = wbuf_head_data[63:32];
+            2'b10: cons_write_word = wbuf_head_data[95:64];
+            2'b11: cons_write_word = wbuf_head_data[127:96];
+        endcase
+    end
+    
+    // Strobe for current beat
+    wire [3:0] cons_write_strb = (wbuf_head_mask[cons_beat_count]) ? 4'b1111 : 4'b0000;
+    
     always @(*) begin
         next_state = state;
         cons_next_state = cons_state;
-        mem_read_req = 1'b0;
-        mem_write_req = 1'b0;
-        mem_addr = 18'b0;
+        
+        // AXI Read Address Channel defaults
+        m_axi_arid = 4'b0001;  // DCache ID = 1
+        m_axi_araddr = 32'b0;
+        m_axi_arlen = 8'd3;  // 4 beats
+        m_axi_arsize = 3'b010;  // 4 bytes
+        m_axi_arburst = 2'b01;  // INCR
+        m_axi_arvalid = 1'b0;
+        m_axi_arcache = 4'b0011;  // Normal Non-cacheable Bufferable
+        m_axi_arprot = 3'b000;
+        
+        // AXI Read Data Channel defaults
+        m_axi_rready = 1'b0;
+        
+        // AXI Write Address Channel defaults
+        m_axi_awid = 4'b0001;  // DCache ID = 1
+        m_axi_awaddr = 32'b0;
+        m_axi_awlen = 8'd3;  // 4 beats
+        m_axi_awsize = 3'b010;  // 4 bytes
+        m_axi_awburst = 2'b01;  // INCR
+        m_axi_awvalid = 1'b0;
+        m_axi_awcache = 4'b0011;
+        m_axi_awprot = 3'b000;
+        
+        // AXI Write Data Channel defaults
+        m_axi_wdata = 32'b0;
+        m_axi_wstrb = 4'b0000;
+        m_axi_wlast = 1'b0;
+        m_axi_wvalid = 1'b0;
+        
+        // AXI Write Response Channel defaults
+        m_axi_bready = 1'b0;
+        
         cpu_read_data = 32'b0;
-        mem_write_data = 128'b0;
-        mem_write_mask = 4'b0000;
         dcache_hit = 1'b0;
         dcache_stall = 1'b0;
         cache_write_en = 1'b0;
@@ -1822,7 +2023,7 @@ module data_cache (
         cache_touch_index = {INDEX_BITS{1'b0}};
         wbuf_push = 1'b0;
         wbuf_pop = 1'b0;
-        wbuf_wdata = 150'b0;
+        wbuf_wdata = 164'b0;
         updated_word = 32'b0;
         updated_line = 128'b0;
         updated_word_valid = 4'b0000;
@@ -1840,7 +2041,7 @@ module data_cache (
                     end else begin
                         dcache_stall = 1'b1;
                         if (cons_state == CONS_IDLE)
-                            next_state = MEM_READ;
+                            next_state = AR_REQ;
                     end
                 end else if (cpu_write_req) begin
                     if (store_line_hit && (mem_size == 2'b00 || target_word_is_valid)) begin
@@ -1877,32 +2078,39 @@ module data_cache (
                     end else begin
                         dcache_stall = 1'b1;
                         if (cons_state == CONS_IDLE && !wbuf_full)
-                            next_state = MEM_READ;
+                            next_state = AR_REQ;
                     end
                 end
             end
 
-            MEM_READ: begin
+            AR_REQ: begin
                 dcache_stall = 1'b1;
-                mem_addr = {miss_addr[17:4], 4'b0000};
-                mem_read_req = !req_sent;
-                if (mem_read_valid) begin
+                m_axi_araddr = {miss_addr[31:4], 4'b0000};
+                m_axi_arvalid = 1'b1;
+                if (m_axi_arready)
+                    next_state = R_WAIT;
+            end
+
+            R_WAIT: begin
+                dcache_stall = 1'b1;
+                m_axi_rready = 1'b1;
+                if (m_axi_rvalid && m_axi_rlast) begin
                     if (miss_is_write) begin
                         updated_word = write_data_with_size(select_word_from_line(merged_fill_line, miss_addr[3:2]), miss_wdata, miss_size, miss_addr[1:0]);
                         fill_line_after_store = put_word_into_line(merged_fill_line, miss_addr[3:2], updated_word);
                         cache_write_en = 1'b1;
                         cache_write_way = miss_target_way;
                         cache_write_index = miss_addr[10:4];
-                        cache_write_tag = miss_addr[17:11];
+                        cache_write_tag = miss_addr[31:11];
                         cache_write_line = fill_line_after_store;
                         cache_write_word_valid = 4'b1111;
                         wbuf_push = 1'b1;
-                        wbuf_wdata = {{miss_addr[17:4], 4'b0000}, (4'b0001 << miss_addr[3:2]), expand_word_to_line(updated_word, miss_addr[3:2])};
+                        wbuf_wdata = {{miss_addr[31:4], 4'b0000}, (4'b0001 << miss_addr[3:2]), expand_word_to_line(updated_word, miss_addr[3:2])};
                     end else begin
                         cache_write_en = 1'b1;
                         cache_write_way = miss_target_way;
                         cache_write_index = miss_addr[10:4];
-                        cache_write_tag = miss_addr[17:11];
+                        cache_write_tag = miss_addr[31:11];
                         cache_write_line = merged_fill_line;
                         cache_write_word_valid = 4'b1111;
                         cpu_read_data = read_data_with_size(select_word_from_line(merged_fill_line, miss_addr[3:2]), miss_size, miss_addr[1:0], miss_unsigned);
@@ -1912,24 +2120,47 @@ module data_cache (
                     next_state = IDLE;
                 end
             end
+            
+            default: next_state = IDLE;
         endcase
 
+        // Consumer FSM for write buffer drain via AXI
         case (cons_state)
             CONS_IDLE: begin
-                if (!wbuf_empty && (state == IDLE) && !pending_cpu_miss)
-                    cons_next_state = CONS_WRITE;
+                if (!wbuf_empty && (state == IDLE) && (!pending_cpu_miss || wbuf_full))
+                    cons_next_state = AW_REQ;
             end
-            CONS_WRITE: begin
-                mem_addr = wbuf_head_addr;
-                mem_write_data = wbuf_head_data;
-                mem_write_mask = wbuf_head_mask;
-                mem_write_req = !cons_req_sent;
-                if (mem_write_back_valid) begin
-                    mem_write_req = 1'b0;
+            
+            AW_REQ: begin
+                m_axi_awaddr = wbuf_head_addr;
+                m_axi_awvalid = !cons_aw_done;
+                // Start W channel immediately (AW and W can overlap)
+                m_axi_wdata = cons_write_word;
+                m_axi_wstrb = cons_write_strb;
+                m_axi_wlast = (cons_beat_count == 2'b11);
+                m_axi_wvalid = 1'b1;
+                if (m_axi_awready || cons_aw_done)
+                    cons_next_state = W_REQ;
+            end
+            
+            W_REQ: begin
+                m_axi_wdata = cons_write_word;
+                m_axi_wstrb = cons_write_strb;
+                m_axi_wlast = (cons_beat_count == 2'b11);
+                m_axi_wvalid = 1'b1;
+                if (m_axi_wready && m_axi_wlast)
+                    cons_next_state = B_WAIT;
+            end
+            
+            B_WAIT: begin
+                m_axi_bready = 1'b1;
+                if (m_axi_bvalid) begin
                     wbuf_pop = 1'b1;
                     cons_next_state = CONS_IDLE;
                 end
             end
+            
+            default: cons_next_state = CONS_IDLE;
         endcase
     end
 endmodule
@@ -1942,7 +2173,7 @@ module riscv_pipeline (
     
     // ICache interface
     output icache_read_req,
-    output [17:0] icache_addr,
+    output [31:0] icache_addr,
     input [31:0] icache_read_data,
     input icache_hit,
     input icache_stall,
@@ -1950,7 +2181,7 @@ module riscv_pipeline (
     // DCache interface
     output dcache_read_req,
     output dcache_write_req,
-    output [17:0] dcache_addr,
+    output [31:0] dcache_addr,
     output [31:0] dcache_write_data,
     input [31:0] dcache_read_data,
     input dcache_hit,
@@ -1963,23 +2194,32 @@ module riscv_pipeline (
     // BPU
     output predict_taken_out,      // Trích xu?t t? BPU
     output btb_hit_out,            // Trích xu?t t? BPU
-    output [17:0] predict_target_out
+    output [31:0] predict_target_out
 );
     // Instruction Fetch signals
-    wire [17:0] pc_in, pc_out;
-    wire [17:0] pc_plus_4;
+    wire [31:0] pc_in, pc_out;
+    wire [31:0] pc_plus_4;
     wire [31:0] instr;
 
     // Branch Prediction signals
     wire predict_taken, bpu_correct, btb_hit, actual_taken;
-    wire [17:0] predict_target;
+    wire [31:0] predict_target;
+    // Tournament predictor signals
+    wire [9:0] if_bimodal_idx, if_gshare_idx;
+    wire if_bimodal_pred, if_gshare_pred;
+    wire [9:0] if_id_bimodal_idx, if_id_gshare_idx;
+    wire if_id_bimodal_pred, if_id_gshare_pred;
+    wire [9:0] id_ex_bimodal_idx, id_ex_gshare_idx;
+    wire id_ex_bimodal_pred, id_ex_gshare_pred;
+    wire [9:0] ex_mem_bimodal_idx, ex_mem_gshare_idx;
+    wire ex_mem_bimodal_pred, ex_mem_gshare_pred;
     assign predict_taken_out = predict_taken;
     assign btb_hit_out = btb_hit;
     assign predict_target_out = predict_target;
     
     // IF/ID Pipeline signals
     wire [31:0] if_id_instr;
-    wire [17:0] if_id_pc_plus_4, if_id_pc_in;
+    wire [31:0] if_id_pc_plus_4, if_id_pc_in;
     wire if_id_predict_taken, if_id_btb_hit;
     
     // Instruction Decode signals
@@ -1987,7 +2227,7 @@ module riscv_pipeline (
     wire [4:0] rs1, rs2, rd;
     wire [2:0] funct3;
     wire [6:0] opcode, funct7;
-    wire [17:0] jal_target, branch_target;
+    wire [31:0] jal_target, branch_target;
     wire reg_write, alu_src, mem_write, mem_read, mem_to_reg;
     wire branch, jal, jalr, lui, auipc, mem_unsigned;
     wire [1:0] alu_op, mem_size;
@@ -1997,7 +2237,7 @@ module riscv_pipeline (
     wire [2:0] md_operation;
     
     // ID/EX Pipeline signals
-    wire [17:0] id_ex_pc_plus_4, id_ex_pc_in;
+    wire [31:0] id_ex_pc_plus_4, id_ex_pc_in;
     wire [2:0] id_ex_funct3;
     wire [31:0] id_ex_instr;
     wire [31:0] id_ex_read_data1, id_ex_read_data2, id_ex_ext_imm;
@@ -2007,7 +2247,7 @@ module riscv_pipeline (
     wire id_ex_branch, id_ex_jal, id_ex_jalr, id_ex_lui, id_ex_auipc, id_ex_mem_unsigned;
     wire [1:0] id_ex_mem_size;
     wire [3:0] id_ex_alu_ctrl;
-    wire [17:0] id_ex_branch_target, id_ex_jal_target;
+    wire [31:0] id_ex_branch_target, id_ex_jal_target;
     wire id_ex_predict_taken, id_ex_btb_hit;
     wire id_ex_ecall;
     wire id_ex_md_type;
@@ -2023,7 +2263,7 @@ module riscv_pipeline (
     // EX/MEM Pipeline signals
     wire [31:0] ex_mem_instr;
     wire [31:0] ex_mem_alu_result, ex_mem_mem_write_data;
-    wire [17:0] ex_mem_branch_target, ex_mem_pc_plus_4, ex_mem_pc_in;
+    wire [31:0] ex_mem_branch_target, ex_mem_pc_plus_4, ex_mem_pc_in;
     wire [4:0] ex_mem_rd;
     wire ex_mem_mem_write, ex_mem_mem_read, ex_mem_mem_to_reg, ex_mem_branch, ex_mem_branch_taken, ex_mem_jal, ex_mem_jalr, ex_mem_mem_unsigned;
     wire ex_mem_reg_write;
@@ -2036,7 +2276,7 @@ module riscv_pipeline (
     
     // MEM/WB Pipeline signals
     wire [31:0] mem_wb_mem_read_data, mem_wb_alu_result;
-    wire [17:0] mem_wb_pc_plus_4;
+    wire [31:0] mem_wb_pc_plus_4;
     wire mem_wb_mem_to_reg, mem_wb_reg_write, mem_wb_jal, mem_wb_jalr;
     wire [4:0] mem_wb_rd;
     wire mem_wb_ecall;
@@ -2051,19 +2291,19 @@ module riscv_pipeline (
     wire [31:0] read_data1_temp, read_data2_temp;
 
     // PC register
-    reg [31:0] pc_reg = 0;
+    reg [31:0] pc_reg = 32'h00020000;
     always @(posedge clk) begin
         if (reset) begin
             pc_reg <= 32'h00020000;
         end else if (riscv_start && !riscv_done) begin
             if (flush_branch || flush_jump) begin
-                pc_reg <= {14'b0, pc_out};
+                pc_reg <= pc_out;
             end else if (!load_use_stall && !icache_stall && !dcache_stall && !md_alu_stall) begin
-                pc_reg <= {14'b0, pc_out};
+                pc_reg <= pc_out;
             end
         end
     end
-    assign pc_in = pc_reg[17:0];
+    assign pc_in = pc_reg;
 
     // Flush signal register
     reg flush_temp = 0;
@@ -2088,7 +2328,7 @@ module riscv_pipeline (
         .ex_mem_pc_in(ex_mem_pc_in),
         .id_ex_jalr(id_ex_jalr), 
         .id_ex_jal(id_ex_jal),
-        .btb_hit(btb_hit), 
+        .btb_hit(btb_hit && !flush_temp), 
         .alu_in1(alu_in1),
         .id_ex_ext_imm(id_ex_ext_imm),
         .predict_taken(predict_taken), 
@@ -2111,7 +2351,7 @@ module riscv_pipeline (
         .dcache_stall(dcache_stall),
         .md_alu_stall(md_alu_stall),
         .load_use_stall(load_use_stall),
-        .flush(flush_branch || flush_jump),
+        .flush(flush_branch || flush_jump || flush_temp),
         .riscv_start(riscv_start),
         .riscv_done(riscv_done),
         .instr(instr),
@@ -2119,11 +2359,19 @@ module riscv_pipeline (
         .pc_in(pc_in),
         .predict_taken(predict_taken),
         .btb_hit(btb_hit),
+        .bimodal_idx(if_bimodal_idx),
+        .gshare_idx(if_gshare_idx),
+        .bimodal_pred(if_bimodal_pred),
+        .gshare_pred(if_gshare_pred),
         .if_id_instr(if_id_instr),
         .if_id_pc_plus_4(if_id_pc_plus_4),
         .if_id_pc_in(if_id_pc_in),
         .if_id_predict_taken(if_id_predict_taken),
-        .if_id_btb_hit(if_id_btb_hit)
+        .if_id_btb_hit(if_id_btb_hit),
+        .if_id_bimodal_idx(if_id_bimodal_idx),
+        .if_id_gshare_idx(if_id_gshare_idx),
+        .if_id_bimodal_pred(if_id_bimodal_pred),
+        .if_id_gshare_pred(if_id_gshare_pred)
     );
     
     // Instruction Decode
@@ -2214,6 +2462,10 @@ module riscv_pipeline (
         .jal_target(jal_target),
         .if_id_predict_taken(if_id_predict_taken),
         .if_id_btb_hit(if_id_btb_hit),
+        .if_id_bimodal_idx(if_id_bimodal_idx),
+        .if_id_gshare_idx(if_id_gshare_idx),
+        .if_id_bimodal_pred(if_id_bimodal_pred),
+        .if_id_gshare_pred(if_id_gshare_pred),
         .ecall(ecall),
         .md_type(md_type),
         .md_operation(md_operation),
@@ -2244,6 +2496,10 @@ module riscv_pipeline (
         .id_ex_jal_target(id_ex_jal_target),
         .id_ex_predict_taken(id_ex_predict_taken),
         .id_ex_btb_hit(id_ex_btb_hit),
+        .id_ex_bimodal_idx(id_ex_bimodal_idx),
+        .id_ex_gshare_idx(id_ex_gshare_idx),
+        .id_ex_bimodal_pred(id_ex_bimodal_pred),
+        .id_ex_gshare_pred(id_ex_gshare_pred),
         .id_ex_ecall(id_ex_ecall),
         .id_ex_md_type(id_ex_md_type),
         .id_ex_md_operation(id_ex_md_operation),
@@ -2319,6 +2575,10 @@ module riscv_pipeline (
         .mem_write_data(mem_write_data),
         .id_ex_predict_taken(id_ex_predict_taken),
         .id_ex_btb_hit(id_ex_btb_hit),
+        .id_ex_bimodal_idx(id_ex_bimodal_idx),
+        .id_ex_gshare_idx(id_ex_gshare_idx),
+        .id_ex_bimodal_pred(id_ex_bimodal_pred),
+        .id_ex_gshare_pred(id_ex_gshare_pred),
         .id_ex_ecall(id_ex_ecall),
         .id_ex_instr(id_ex_instr),
         .ex_mem_alu_result(ex_mem_alu_result),
@@ -2339,6 +2599,10 @@ module riscv_pipeline (
         .ex_mem_mem_size(ex_mem_mem_size),
         .ex_mem_predict_taken(ex_mem_predict_taken),
         .ex_mem_btb_hit(ex_mem_btb_hit),
+        .ex_mem_bimodal_idx(ex_mem_bimodal_idx),
+        .ex_mem_gshare_idx(ex_mem_gshare_idx),
+        .ex_mem_bimodal_pred(ex_mem_bimodal_pred),
+        .ex_mem_gshare_pred(ex_mem_gshare_pred),
         .ex_mem_ecall(ex_mem_ecall),
         .ex_mem_instr(ex_mem_instr)
     );
@@ -2411,7 +2675,7 @@ module riscv_pipeline (
         .flush_jump(flush_jump)
     );
     
-    // Branch Prediction Unit
+    // Branch Prediction Unit (Tournament)
     branch_prediction_unit BPU (
         .clk(clk),
         .reset(reset),
@@ -2422,11 +2686,19 @@ module riscv_pipeline (
         .ex_mem_predict_taken(ex_mem_predict_taken),
         .ex_mem_btb_hit(ex_mem_btb_hit),
         .ex_mem_branch_target(ex_mem_branch_target),
+        .ex_mem_bimodal_idx(ex_mem_bimodal_idx),
+        .ex_mem_gshare_idx(ex_mem_gshare_idx),
+        .ex_mem_bimodal_pred(ex_mem_bimodal_pred),
+        .ex_mem_gshare_pred(ex_mem_gshare_pred),
         .bpu_correct(bpu_correct),
         .predict_taken(predict_taken),
         .btb_hit(btb_hit),
         .actual_taken(actual_taken),
-        .predict_target(predict_target)
+        .predict_target(predict_target),
+        .if_bimodal_idx(if_bimodal_idx),
+        .if_gshare_idx(if_gshare_idx),
+        .if_bimodal_pred(if_bimodal_pred),
+        .if_gshare_pred(if_gshare_pred)
     );
     
     // Control logic
@@ -2449,37 +2721,119 @@ module top (
     output led,
     output led_riscv_start
 );
-    // Cache interfaces
+    // Pipeline to Cache interfaces (32-bit addresses)
     wire icache_read_req, icache_hit, icache_stall;
-    wire [17:0] icache_addr;
+    wire [31:0] icache_addr;
     wire [31:0] icache_read_data;
 
     wire dcache_read_req, dcache_write_req, dcache_hit, dcache_stall;
-    wire [17:0] dcache_addr;
+    wire [31:0] dcache_addr;
     wire [31:0] dcache_write_data, dcache_read_data;
 
-    // Memory interfaces
-    wire imem_read_req, imem_read_valid;
-    wire [17:0] imem_addr;
-    wire [127:0] imem_read_data;
+    // ICache AXI Master signals
+    wire [3:0]  ic_axi_arid;
+    wire [31:0] ic_axi_araddr;
+    wire [7:0]  ic_axi_arlen;
+    wire [2:0]  ic_axi_arsize;
+    wire [1:0]  ic_axi_arburst;
+    wire        ic_axi_arvalid;
+    wire        ic_axi_arready;
+    wire [3:0]  ic_axi_arcache;
+    wire [2:0]  ic_axi_arprot;
+    wire [3:0]  ic_axi_rid;
+    wire [31:0] ic_axi_rdata;
+    wire [1:0]  ic_axi_rresp;
+    wire        ic_axi_rlast;
+    wire        ic_axi_rvalid;
+    wire        ic_axi_rready;
 
-    wire dmem_read_req, dmem_write_req, dmem_read_valid, dmem_write_back_valid;
-    wire [17:0] dmem_addr;
-    wire [127:0] dmem_write_data, dmem_read_data;
-    wire [3:0] dmem_write_mask;
+    // DCache AXI Master signals
+    wire [3:0]  dc_axi_arid;
+    wire [31:0] dc_axi_araddr;
+    wire [7:0]  dc_axi_arlen;
+    wire [2:0]  dc_axi_arsize;
+    wire [1:0]  dc_axi_arburst;
+    wire        dc_axi_arvalid;
+    wire        dc_axi_arready;
+    wire [3:0]  dc_axi_arcache;
+    wire [2:0]  dc_axi_arprot;
+    wire [3:0]  dc_axi_rid;
+    wire [31:0] dc_axi_rdata;
+    wire [1:0]  dc_axi_rresp;
+    wire        dc_axi_rlast;
+    wire        dc_axi_rvalid;
+    wire        dc_axi_rready;
+    wire [3:0]  dc_axi_awid;
+    wire [31:0] dc_axi_awaddr;
+    wire [7:0]  dc_axi_awlen;
+    wire [2:0]  dc_axi_awsize;
+    wire [1:0]  dc_axi_awburst;
+    wire        dc_axi_awvalid;
+    wire        dc_axi_awready;
+    wire [3:0]  dc_axi_awcache;
+    wire [2:0]  dc_axi_awprot;
+    wire [31:0] dc_axi_wdata;
+    wire [3:0]  dc_axi_wstrb;
+    wire        dc_axi_wlast;
+    wire        dc_axi_wvalid;
+    wire        dc_axi_wready;
+    wire [3:0]  dc_axi_bid;
+    wire [1:0]  dc_axi_bresp;
+    wire        dc_axi_bvalid;
+    wire        dc_axi_bready;
+
+    // Unified RAM AXI Slave signals
+    wire [4:0]  ram_axi_awid;
+    wire [31:0] ram_axi_awaddr;
+    wire [7:0]  ram_axi_awlen;
+    wire [2:0]  ram_axi_awsize;
+    wire [1:0]  ram_axi_awburst;
+    wire        ram_axi_awlock;
+    wire [3:0]  ram_axi_awcache;
+    wire [2:0]  ram_axi_awprot;
+    wire [3:0]  ram_axi_awqos;
+    wire [3:0]  ram_axi_awregion;
+    wire        ram_axi_awvalid;
+    wire        ram_axi_awready;
+    wire [31:0] ram_axi_wdata;
+    wire [3:0]  ram_axi_wstrb;
+    wire        ram_axi_wlast;
+    wire        ram_axi_wvalid;
+    wire        ram_axi_wready;
+    wire [4:0]  ram_axi_bid;
+    wire [1:0]  ram_axi_bresp;
+    wire        ram_axi_bvalid;
+    wire        ram_axi_bready;
+    wire [4:0]  ram_axi_arid;
+    wire [31:0] ram_axi_araddr;
+    wire [7:0]  ram_axi_arlen;
+    wire [2:0]  ram_axi_arsize;
+    wire [1:0]  ram_axi_arburst;
+    wire        ram_axi_arlock;
+    wire [3:0]  ram_axi_arcache;
+    wire [2:0]  ram_axi_arprot;
+    wire [3:0]  ram_axi_arqos;
+    wire [3:0]  ram_axi_arregion;
+    wire        ram_axi_arvalid;
+    wire        ram_axi_arready;
+    wire [4:0]  ram_axi_rid;
+    wire [31:0] ram_axi_rdata;
+    wire [1:0]  ram_axi_rresp;
+    wire        ram_axi_rlast;
+    wire        ram_axi_rvalid;
+    wire        ram_axi_rready;
 
     wire flush_top;
     wire mem_unsigned_top;
     wire [1:0] mem_size_top;
     wire predict_taken_top, btb_hit_top;
-    wire [17:0] predict_target_top;
+    wire [31:0] predict_target_top;
 
     reg [31:0] result;
 
     reg [2:0] reset_sync = 3'b111;
     wire sync_reset;
-
-    wire [31:0] imem_addr_offset = {14'b0, imem_addr} - 32'h20000;
+    wire aresetn = ~sync_reset;
 
     always @(posedge clk) begin
         reset_sync <= {reset_sync[1:0], reset};
@@ -2488,7 +2842,8 @@ module top (
     assign sync_reset = reset_sync[2];
     assign led_riscv_start = riscv_start;
 
-    wire is_mmio = (dcache_addr == 18'h10000);
+    // MMIO check (using 32-bit address)
+    wire is_mmio = (dcache_addr == 32'h00010000);
     wire valid_mmio_write = dcache_write_req && !is_mmio;
     wire valid_mmio_read  = dcache_read_req  && !is_mmio;
     wire cpu_dcache_hit   = is_mmio ? 1'b1 : dcache_hit;
@@ -2531,10 +2886,23 @@ module top (
         .cpu_read_data(icache_read_data),
         .icache_hit(icache_hit),
         .icache_stall(icache_stall),
-        .mem_read_req(imem_read_req),
-        .mem_addr(imem_addr),
-        .mem_read_data(imem_read_data),
-        .mem_read_valid(imem_read_valid)
+        // AXI Read Address Channel
+        .m_axi_arid(ic_axi_arid),
+        .m_axi_araddr(ic_axi_araddr),
+        .m_axi_arlen(ic_axi_arlen),
+        .m_axi_arsize(ic_axi_arsize),
+        .m_axi_arburst(ic_axi_arburst),
+        .m_axi_arvalid(ic_axi_arvalid),
+        .m_axi_arready(ic_axi_arready),
+        .m_axi_arcache(ic_axi_arcache),
+        .m_axi_arprot(ic_axi_arprot),
+        // AXI Read Data Channel
+        .m_axi_rid(ic_axi_rid),
+        .m_axi_rdata(ic_axi_rdata),
+        .m_axi_rresp(ic_axi_rresp),
+        .m_axi_rlast(ic_axi_rlast),
+        .m_axi_rvalid(ic_axi_rvalid),
+        .m_axi_rready(ic_axi_rready)
     );
 
     data_cache DC (
@@ -2549,43 +2917,203 @@ module top (
         .cpu_read_data(dcache_read_data),
         .dcache_hit(dcache_hit),
         .dcache_stall(dcache_stall),
-        .mem_read_req(dmem_read_req),
-        .mem_write_req(dmem_write_req),
-        .mem_addr(dmem_addr),
-        .mem_write_data(dmem_write_data),
-        .mem_write_mask(dmem_write_mask),
-        .mem_read_data(dmem_read_data),
-        .mem_read_valid(dmem_read_valid),
-        .mem_write_back_valid(dmem_write_back_valid)
+        // AXI Read Address Channel
+        .m_axi_arid(dc_axi_arid),
+        .m_axi_araddr(dc_axi_araddr),
+        .m_axi_arlen(dc_axi_arlen),
+        .m_axi_arsize(dc_axi_arsize),
+        .m_axi_arburst(dc_axi_arburst),
+        .m_axi_arvalid(dc_axi_arvalid),
+        .m_axi_arready(dc_axi_arready),
+        .m_axi_arcache(dc_axi_arcache),
+        .m_axi_arprot(dc_axi_arprot),
+        // AXI Read Data Channel
+        .m_axi_rid(dc_axi_rid),
+        .m_axi_rdata(dc_axi_rdata),
+        .m_axi_rresp(dc_axi_rresp),
+        .m_axi_rlast(dc_axi_rlast),
+        .m_axi_rvalid(dc_axi_rvalid),
+        .m_axi_rready(dc_axi_rready),
+        // AXI Write Address Channel
+        .m_axi_awid(dc_axi_awid),
+        .m_axi_awaddr(dc_axi_awaddr),
+        .m_axi_awlen(dc_axi_awlen),
+        .m_axi_awsize(dc_axi_awsize),
+        .m_axi_awburst(dc_axi_awburst),
+        .m_axi_awvalid(dc_axi_awvalid),
+        .m_axi_awready(dc_axi_awready),
+        .m_axi_awcache(dc_axi_awcache),
+        .m_axi_awprot(dc_axi_awprot),
+        // AXI Write Data Channel
+        .m_axi_wdata(dc_axi_wdata),
+        .m_axi_wstrb(dc_axi_wstrb),
+        .m_axi_wlast(dc_axi_wlast),
+        .m_axi_wvalid(dc_axi_wvalid),
+        .m_axi_wready(dc_axi_wready),
+        // AXI Write Response Channel
+        .m_axi_bid(dc_axi_bid),
+        .m_axi_bresp(dc_axi_bresp),
+        .m_axi_bvalid(dc_axi_bvalid),
+        .m_axi_bready(dc_axi_bready)
     );
 
-    instruction_memory IM (
+    // Simple 2x1 AXI Interconnect (ICache + DCache ? Unified RAM)
+    axi_interconnect_2x1 AXI_XBAR (
         .clk(clk),
-        .reset(sync_reset),
-        .flush(flush_top),
-        .mem_read_req(imem_read_req),
-        .mem_addr(imem_addr_offset[17:0]),
-        .mem_read_data(imem_read_data),
-        .mem_read_valid(imem_read_valid)
+        .aresetn(aresetn),
+        // Master 0: ICache (read-only)
+        .s0_axi_arid(ic_axi_arid),
+        .s0_axi_araddr(ic_axi_araddr),
+        .s0_axi_arlen(ic_axi_arlen),
+        .s0_axi_arsize(ic_axi_arsize),
+        .s0_axi_arburst(ic_axi_arburst),
+        .s0_axi_arvalid(ic_axi_arvalid),
+        .s0_axi_arready(ic_axi_arready),
+        .s0_axi_arcache(ic_axi_arcache),
+        .s0_axi_arprot(ic_axi_arprot),
+        .s0_axi_rid(ic_axi_rid),
+        .s0_axi_rdata(ic_axi_rdata),
+        .s0_axi_rresp(ic_axi_rresp),
+        .s0_axi_rlast(ic_axi_rlast),
+        .s0_axi_rvalid(ic_axi_rvalid),
+        .s0_axi_rready(ic_axi_rready),
+        // Master 1: DCache (read/write)
+        .s1_axi_arid(dc_axi_arid),
+        .s1_axi_araddr(dc_axi_araddr),
+        .s1_axi_arlen(dc_axi_arlen),
+        .s1_axi_arsize(dc_axi_arsize),
+        .s1_axi_arburst(dc_axi_arburst),
+        .s1_axi_arvalid(dc_axi_arvalid),
+        .s1_axi_arready(dc_axi_arready),
+        .s1_axi_arcache(dc_axi_arcache),
+        .s1_axi_arprot(dc_axi_arprot),
+        .s1_axi_rid(dc_axi_rid),
+        .s1_axi_rdata(dc_axi_rdata),
+        .s1_axi_rresp(dc_axi_rresp),
+        .s1_axi_rlast(dc_axi_rlast),
+        .s1_axi_rvalid(dc_axi_rvalid),
+        .s1_axi_rready(dc_axi_rready),
+        .s1_axi_awid(dc_axi_awid),
+        .s1_axi_awaddr(dc_axi_awaddr),
+        .s1_axi_awlen(dc_axi_awlen),
+        .s1_axi_awsize(dc_axi_awsize),
+        .s1_axi_awburst(dc_axi_awburst),
+        .s1_axi_awvalid(dc_axi_awvalid),
+        .s1_axi_awready(dc_axi_awready),
+        .s1_axi_awcache(dc_axi_awcache),
+        .s1_axi_awprot(dc_axi_awprot),
+        .s1_axi_wdata(dc_axi_wdata),
+        .s1_axi_wstrb(dc_axi_wstrb),
+        .s1_axi_wlast(dc_axi_wlast),
+        .s1_axi_wvalid(dc_axi_wvalid),
+        .s1_axi_wready(dc_axi_wready),
+        .s1_axi_bid(dc_axi_bid),
+        .s1_axi_bresp(dc_axi_bresp),
+        .s1_axi_bvalid(dc_axi_bvalid),
+        .s1_axi_bready(dc_axi_bready),
+        // Slave: Unified RAM
+        .m_axi_awid(ram_axi_awid),
+        .m_axi_awaddr(ram_axi_awaddr),
+        .m_axi_awlen(ram_axi_awlen),
+        .m_axi_awsize(ram_axi_awsize),
+        .m_axi_awburst(ram_axi_awburst),
+        .m_axi_awlock(ram_axi_awlock),
+        .m_axi_awcache(ram_axi_awcache),
+        .m_axi_awprot(ram_axi_awprot),
+        .m_axi_awqos(ram_axi_awqos),
+        .m_axi_awregion(ram_axi_awregion),
+        .m_axi_awvalid(ram_axi_awvalid),
+        .m_axi_awready(ram_axi_awready),
+        .m_axi_wdata(ram_axi_wdata),
+        .m_axi_wstrb(ram_axi_wstrb),
+        .m_axi_wlast(ram_axi_wlast),
+        .m_axi_wvalid(ram_axi_wvalid),
+        .m_axi_wready(ram_axi_wready),
+        .m_axi_bid(ram_axi_bid),
+        .m_axi_bresp(ram_axi_bresp),
+        .m_axi_bvalid(ram_axi_bvalid),
+        .m_axi_bready(ram_axi_bready),
+        .m_axi_arid(ram_axi_arid),
+        .m_axi_araddr(ram_axi_araddr),
+        .m_axi_arlen(ram_axi_arlen),
+        .m_axi_arsize(ram_axi_arsize),
+        .m_axi_arburst(ram_axi_arburst),
+        .m_axi_arlock(ram_axi_arlock),
+        .m_axi_arcache(ram_axi_arcache),
+        .m_axi_arprot(ram_axi_arprot),
+        .m_axi_arqos(ram_axi_arqos),
+        .m_axi_arregion(ram_axi_arregion),
+        .m_axi_arvalid(ram_axi_arvalid),
+        .m_axi_arready(ram_axi_arready),
+        .m_axi_rid(ram_axi_rid),
+        .m_axi_rdata(ram_axi_rdata),
+        .m_axi_rresp(ram_axi_rresp),
+        .m_axi_rlast(ram_axi_rlast),
+        .m_axi_rvalid(ram_axi_rvalid),
+        .m_axi_rready(ram_axi_rready)
     );
 
-    data_memory DM (
+    // Unified AXI RAM (256KB @ 0x8000_0000)
+    axi_ram #(
+        .ADDR_WIDTH(32),
+        .DATA_WIDTH(32),
+        .ID_WIDTH(5),
+        .ADDR_MASK(32'h0007_FFFF),  // 512KB mask
+        .MEM_DEPTH(131072),          // 512KB / 4 = 131072 words
+        .INIT_FILE("unified_mem.hex")
+    ) UNIFIED_RAM (
         .clk(clk),
-        .reset(sync_reset),
-        .mem_read_req(dmem_read_req),
-        .mem_write_req(dmem_write_req),
-        .mem_write_mask(dmem_write_mask),
-        .mem_addr(dmem_addr),
-        .mem_write_data(dmem_write_data),
-        .mem_read_data(dmem_read_data),
-        .mem_read_valid(dmem_read_valid),
-        .mem_write_back_valid(dmem_write_back_valid)
+        .rst_n(aresetn),
+        // Write Address
+        .s_axi_awid(ram_axi_awid),
+        .s_axi_awaddr(ram_axi_awaddr),
+        .s_axi_awlen(ram_axi_awlen),
+        .s_axi_awsize(ram_axi_awsize),
+        .s_axi_awburst(ram_axi_awburst),
+        .s_axi_awlock(ram_axi_awlock),
+        .s_axi_awcache(ram_axi_awcache),
+        .s_axi_awprot(ram_axi_awprot),
+        .s_axi_awqos(ram_axi_awqos),
+        .s_axi_awregion(ram_axi_awregion),
+        .s_axi_awvalid(ram_axi_awvalid),
+        .s_axi_awready(ram_axi_awready),
+        // Write Data
+        .s_axi_wdata(ram_axi_wdata),
+        .s_axi_wstrb(ram_axi_wstrb),
+        .s_axi_wlast(ram_axi_wlast),
+        .s_axi_wvalid(ram_axi_wvalid),
+        .s_axi_wready(ram_axi_wready),
+        // Write Response
+        .s_axi_bid(ram_axi_bid),
+        .s_axi_bresp(ram_axi_bresp),
+        .s_axi_bvalid(ram_axi_bvalid),
+        .s_axi_bready(ram_axi_bready),
+        // Read Address
+        .s_axi_arid(ram_axi_arid),
+        .s_axi_araddr(ram_axi_araddr),
+        .s_axi_arlen(ram_axi_arlen),
+        .s_axi_arsize(ram_axi_arsize),
+        .s_axi_arburst(ram_axi_arburst),
+        .s_axi_arlock(ram_axi_arlock),
+        .s_axi_arcache(ram_axi_arcache),
+        .s_axi_arprot(ram_axi_arprot),
+        .s_axi_arqos(ram_axi_arqos),
+        .s_axi_arregion(ram_axi_arregion),
+        .s_axi_arvalid(ram_axi_arvalid),
+        .s_axi_arready(ram_axi_arready),
+        // Read Data
+        .s_axi_rid(ram_axi_rid),
+        .s_axi_rdata(ram_axi_rdata),
+        .s_axi_rresp(ram_axi_rresp),
+        .s_axi_rlast(ram_axi_rlast),
+        .s_axi_rvalid(ram_axi_rvalid),
+        .s_axi_rready(ram_axi_rready)
     );
 
     always @(posedge clk or posedge sync_reset) begin
         if (sync_reset) begin
             result <= 0;
-        end else if (dcache_write_req && dcache_addr == 0) begin
+        end else if (dcache_write_req && dcache_addr == 32'h0) begin
             result <= dcache_write_data;
         end
     end
@@ -3094,5 +3622,465 @@ module divider (
     assign md_result = md_result_next;
     assign md_alu_stall = md_alu_stall_next;
     assign md_alu_done = md_alu_done_next;
+
+endmodule
+
+// ============================================================================
+// AXI Interconnect 2x1 (2 Masters: ICache + DCache ? 1 Slave: Unified RAM)
+// Simple round-robin arbiter for read and write channels
+// ============================================================================
+module axi_interconnect_2x1 #(
+    parameter ADDR_WIDTH = 32,
+    parameter DATA_WIDTH = 32,
+    parameter ID_WIDTH_IN = 4,
+    parameter ID_WIDTH_OUT = 5  // ID_WIDTH_IN + 1 for master ID
+)(
+    input wire clk,
+    input wire aresetn,
+    
+    // Master 0 (ICache) - Read only
+    input  wire [ID_WIDTH_IN-1:0]   s0_axi_arid,
+    input  wire [ADDR_WIDTH-1:0]    s0_axi_araddr,
+    input  wire [7:0]               s0_axi_arlen,
+    input  wire [2:0]               s0_axi_arsize,
+    input  wire [1:0]               s0_axi_arburst,
+    input  wire                     s0_axi_arvalid,
+    output wire                     s0_axi_arready,
+    input  wire [3:0]               s0_axi_arcache,
+    input  wire [2:0]               s0_axi_arprot,
+    output wire [ID_WIDTH_IN-1:0]   s0_axi_rid,
+    output wire [DATA_WIDTH-1:0]    s0_axi_rdata,
+    output wire [1:0]               s0_axi_rresp,
+    output wire                     s0_axi_rlast,
+    output wire                     s0_axi_rvalid,
+    input  wire                     s0_axi_rready,
+    
+    // Master 1 (DCache) - Read/Write
+    input  wire [ID_WIDTH_IN-1:0]   s1_axi_arid,
+    input  wire [ADDR_WIDTH-1:0]    s1_axi_araddr,
+    input  wire [7:0]               s1_axi_arlen,
+    input  wire [2:0]               s1_axi_arsize,
+    input  wire [1:0]               s1_axi_arburst,
+    input  wire                     s1_axi_arvalid,
+    output wire                     s1_axi_arready,
+    input  wire [3:0]               s1_axi_arcache,
+    input  wire [2:0]               s1_axi_arprot,
+    output wire [ID_WIDTH_IN-1:0]   s1_axi_rid,
+    output wire [DATA_WIDTH-1:0]    s1_axi_rdata,
+    output wire [1:0]               s1_axi_rresp,
+    output wire                     s1_axi_rlast,
+    output wire                     s1_axi_rvalid,
+    input  wire                     s1_axi_rready,
+    input  wire [ID_WIDTH_IN-1:0]   s1_axi_awid,
+    input  wire [ADDR_WIDTH-1:0]    s1_axi_awaddr,
+    input  wire [7:0]               s1_axi_awlen,
+    input  wire [2:0]               s1_axi_awsize,
+    input  wire [1:0]               s1_axi_awburst,
+    input  wire                     s1_axi_awvalid,
+    output wire                     s1_axi_awready,
+    input  wire [3:0]               s1_axi_awcache,
+    input  wire [2:0]               s1_axi_awprot,
+    input  wire [DATA_WIDTH-1:0]    s1_axi_wdata,
+    input  wire [(DATA_WIDTH/8)-1:0] s1_axi_wstrb,
+    input  wire                     s1_axi_wlast,
+    input  wire                     s1_axi_wvalid,
+    output wire                     s1_axi_wready,
+    output wire [ID_WIDTH_IN-1:0]   s1_axi_bid,
+    output wire [1:0]               s1_axi_bresp,
+    output wire                     s1_axi_bvalid,
+    input  wire                     s1_axi_bready,
+    
+    // Slave (Unified RAM)
+    output wire [ID_WIDTH_OUT-1:0]  m_axi_awid,
+    output wire [ADDR_WIDTH-1:0]    m_axi_awaddr,
+    output wire [7:0]               m_axi_awlen,
+    output wire [2:0]               m_axi_awsize,
+    output wire [1:0]               m_axi_awburst,
+    output wire                     m_axi_awlock,
+    output wire [3:0]               m_axi_awcache,
+    output wire [2:0]               m_axi_awprot,
+    output wire [3:0]               m_axi_awqos,
+    output wire [3:0]               m_axi_awregion,
+    output wire                     m_axi_awvalid,
+    input  wire                     m_axi_awready,
+    output wire [DATA_WIDTH-1:0]    m_axi_wdata,
+    output wire [(DATA_WIDTH/8)-1:0] m_axi_wstrb,
+    output wire                     m_axi_wlast,
+    output wire                     m_axi_wvalid,
+    input  wire                     m_axi_wready,
+    input  wire [ID_WIDTH_OUT-1:0]  m_axi_bid,
+    input  wire [1:0]               m_axi_bresp,
+    input  wire                     m_axi_bvalid,
+    output wire                     m_axi_bready,
+    output wire [ID_WIDTH_OUT-1:0]  m_axi_arid,
+    output wire [ADDR_WIDTH-1:0]    m_axi_araddr,
+    output wire [7:0]               m_axi_arlen,
+    output wire [2:0]               m_axi_arsize,
+    output wire [1:0]               m_axi_arburst,
+    output wire                     m_axi_arlock,
+    output wire [3:0]               m_axi_arcache,
+    output wire [2:0]               m_axi_arprot,
+    output wire [3:0]               m_axi_arqos,
+    output wire [3:0]               m_axi_arregion,
+    output wire                     m_axi_arvalid,
+    input  wire                     m_axi_arready,
+    input  wire [ID_WIDTH_OUT-1:0]  m_axi_rid,
+    input  wire [DATA_WIDTH-1:0]    m_axi_rdata,
+    input  wire [1:0]               m_axi_rresp,
+    input  wire                     m_axi_rlast,
+    input  wire                     m_axi_rvalid,
+    output wire                     m_axi_rready
+);
+
+    // =========================================================================
+    // Read Channel Arbitration (Round-robin between S0 and S1)
+    // =========================================================================
+    reg ar_grant;  // 0 = S0 (ICache), 1 = S1 (DCache)
+    reg ar_busy;
+    
+    always @(posedge clk) begin
+        if (!aresetn) begin
+            ar_grant <= 1'b0;
+            ar_busy <= 1'b0;
+        end else begin
+            if (!ar_busy) begin
+                // Arbiter selects next master
+                if (ar_grant == 1'b0 && s1_axi_arvalid)
+                    ar_grant <= 1'b1;
+                else if (ar_grant == 1'b1 && s0_axi_arvalid)
+                    ar_grant <= 1'b0;
+                else if (s0_axi_arvalid)
+                    ar_grant <= 1'b0;
+                else if (s1_axi_arvalid)
+                    ar_grant <= 1'b1;
+                    
+                // Start transaction
+                if ((ar_grant == 1'b0 && s0_axi_arvalid) || 
+                    (ar_grant == 1'b1 && s1_axi_arvalid) ||
+                    (s0_axi_arvalid || s1_axi_arvalid))
+                    ar_busy <= 1'b1;
+            end else begin
+                // Wait for transaction to complete
+                if (m_axi_rvalid && m_axi_rready && m_axi_rlast)
+                    ar_busy <= 1'b0;
+            end
+        end
+    end
+    
+    // Read Address Channel Mux
+    wire ar_sel = ar_busy ? ar_grant : 
+                  (ar_grant == 1'b0 && s0_axi_arvalid) ? 1'b0 :
+                  (s1_axi_arvalid) ? 1'b1 : ar_grant;
+    
+    assign m_axi_arid    = ar_sel ? {1'b1, s1_axi_arid} : {1'b0, s0_axi_arid};
+    assign m_axi_araddr  = ar_sel ? s1_axi_araddr : s0_axi_araddr;
+    assign m_axi_arlen   = ar_sel ? s1_axi_arlen : s0_axi_arlen;
+    assign m_axi_arsize  = ar_sel ? s1_axi_arsize : s0_axi_arsize;
+    assign m_axi_arburst = ar_sel ? s1_axi_arburst : s0_axi_arburst;
+    assign m_axi_arlock  = 1'b0;
+    assign m_axi_arcache = ar_sel ? s1_axi_arcache : s0_axi_arcache;
+    assign m_axi_arprot  = ar_sel ? s1_axi_arprot : s0_axi_arprot;
+    assign m_axi_arqos   = 4'b0;
+    assign m_axi_arregion = 4'b0;
+    assign m_axi_arvalid = ar_sel ? s1_axi_arvalid : s0_axi_arvalid;
+    
+    assign s0_axi_arready = !ar_sel && m_axi_arready;
+    assign s1_axi_arready = ar_sel && m_axi_arready;
+    
+    // Read Data Channel Demux
+    wire r_sel = m_axi_rid[ID_WIDTH_OUT-1];  // MSB indicates master
+    
+    assign s0_axi_rid    = m_axi_rid[ID_WIDTH_IN-1:0];
+    assign s0_axi_rdata  = m_axi_rdata;
+    assign s0_axi_rresp  = m_axi_rresp;
+    assign s0_axi_rlast  = m_axi_rlast;
+    assign s0_axi_rvalid = !r_sel && m_axi_rvalid;
+    
+    assign s1_axi_rid    = m_axi_rid[ID_WIDTH_IN-1:0];
+    assign s1_axi_rdata  = m_axi_rdata;
+    assign s1_axi_rresp  = m_axi_rresp;
+    assign s1_axi_rlast  = m_axi_rlast;
+    assign s1_axi_rvalid = r_sel && m_axi_rvalid;
+    
+    assign m_axi_rready = r_sel ? s1_axi_rready : s0_axi_rready;
+    
+    // =========================================================================
+    // Write Channel (Only S1 = DCache has write capability)
+    // =========================================================================
+    assign m_axi_awid    = {1'b1, s1_axi_awid};
+    assign m_axi_awaddr  = s1_axi_awaddr;
+    assign m_axi_awlen   = s1_axi_awlen;
+    assign m_axi_awsize  = s1_axi_awsize;
+    assign m_axi_awburst = s1_axi_awburst;
+    assign m_axi_awlock  = 1'b0;
+    assign m_axi_awcache = s1_axi_awcache;
+    assign m_axi_awprot  = s1_axi_awprot;
+    assign m_axi_awqos   = 4'b0;
+    assign m_axi_awregion = 4'b0;
+    assign m_axi_awvalid = s1_axi_awvalid;
+    assign s1_axi_awready = m_axi_awready;
+    
+    assign m_axi_wdata  = s1_axi_wdata;
+    assign m_axi_wstrb  = s1_axi_wstrb;
+    assign m_axi_wlast  = s1_axi_wlast;
+    assign m_axi_wvalid = s1_axi_wvalid;
+    assign s1_axi_wready = m_axi_wready;
+    
+    assign s1_axi_bid   = m_axi_bid[ID_WIDTH_IN-1:0];
+    assign s1_axi_bresp = m_axi_bresp;
+    assign s1_axi_bvalid = m_axi_bvalid;
+    assign m_axi_bready = s1_axi_bready;
+
+endmodule
+
+// ============================================================================
+// AXI RAM - Unified Memory
+// Supports burst reads and writes with byte strobes
+// ============================================================================
+module axi_ram #(
+    parameter ADDR_WIDTH        = 32,
+    parameter DATA_WIDTH        = 32,
+    parameter ID_WIDTH          = 5,
+    parameter ADDR_MASK         = 32'h0007_FFFF,
+    parameter MEM_DEPTH         = 131072,
+    parameter INIT_FILE         = ""
+)(
+    input  wire                     clk,
+    input  wire                     rst_n,
+
+    // Write Address Channel
+    input  wire [ID_WIDTH-1:0]      s_axi_awid,
+    input  wire [ADDR_WIDTH-1:0]    s_axi_awaddr,
+    input  wire [7:0]               s_axi_awlen,
+    input  wire [2:0]               s_axi_awsize,
+    input  wire [1:0]               s_axi_awburst,
+    input  wire                     s_axi_awlock,
+    input  wire [3:0]               s_axi_awcache,
+    input  wire [2:0]               s_axi_awprot,
+    input  wire [3:0]               s_axi_awqos,
+    input  wire [3:0]               s_axi_awregion,
+    input  wire                     s_axi_awvalid,
+    output reg                      s_axi_awready,
+
+    // Write Data Channel
+    input  wire [DATA_WIDTH-1:0]    s_axi_wdata,
+    input  wire [(DATA_WIDTH/8)-1:0]s_axi_wstrb,
+    input  wire                     s_axi_wlast,
+    input  wire                     s_axi_wvalid,
+    output reg                      s_axi_wready,
+
+    // Write Response Channel
+    output reg  [ID_WIDTH-1:0]      s_axi_bid,
+    output reg  [1:0]               s_axi_bresp,
+    output reg                      s_axi_bvalid,
+    input  wire                     s_axi_bready,
+
+    // Read Address Channel
+    input  wire [ID_WIDTH-1:0]      s_axi_arid,
+    input  wire [ADDR_WIDTH-1:0]    s_axi_araddr,
+    input  wire [7:0]               s_axi_arlen,
+    input  wire [2:0]               s_axi_arsize,
+    input  wire [1:0]               s_axi_arburst,
+    input  wire                     s_axi_arlock,
+    input  wire [3:0]               s_axi_arcache,
+    input  wire [2:0]               s_axi_arprot,
+    input  wire [3:0]               s_axi_arqos,
+    input  wire [3:0]               s_axi_arregion,
+    input  wire                     s_axi_arvalid,
+    output reg                      s_axi_arready,
+
+    // Read Data Channel
+    output reg  [ID_WIDTH-1:0]      s_axi_rid,
+    output wire [DATA_WIDTH-1:0]    s_axi_rdata,
+    output reg  [1:0]               s_axi_rresp,
+    output reg                      s_axi_rlast,
+    output reg                      s_axi_rvalid,
+    input  wire                     s_axi_rready
+);
+
+    // Block RAM: Separated into instruction and data blocks to match Harvard
+    (* ram_style = "block" *) reg [DATA_WIDTH-1:0] mem_inst [0:65535];
+    (* ram_style = "block" *) reg [DATA_WIDTH-1:0] mem_data [0:65535];
+    reg [DATA_WIDTH-1:0] rdata_out;
+
+    wire                      bram_we;
+    wire [ADDR_WIDTH-1:0]     bram_waddr;
+    wire [DATA_WIDTH-1:0]     bram_wdata;
+    wire [(DATA_WIDTH/8)-1:0] bram_wstrb;
+    wire                      bram_re;
+    wire [ADDR_WIDTH-1:0]     bram_raddr;
+
+    // Initialize memory from files
+    integer mem_init_i;
+    initial begin
+        // Initialize all memory to zero (matching golden data_memory behavior)
+        for (mem_init_i = 0; mem_init_i < 65536; mem_init_i = mem_init_i + 1) begin
+            mem_inst[mem_init_i] = 32'h00000000;
+            mem_data[mem_init_i] = 32'h00000000;
+        end
+        $readmemh("dmem.mem", mem_data);
+        $readmemh("imem.mem", mem_inst);
+    end
+
+    // Synchronous Write
+    always @(posedge clk) begin
+        if (bram_we) begin
+            if (bram_wstrb[0]) mem_data[bram_waddr][7:0]   <= bram_wdata[7:0];
+            if (bram_wstrb[1]) mem_data[bram_waddr][15:8]  <= bram_wdata[15:8];
+            if (bram_wstrb[2]) mem_data[bram_waddr][23:16] <= bram_wdata[23:16];
+            if (bram_wstrb[3]) mem_data[bram_waddr][31:24] <= bram_wdata[31:24];
+        end
+    end
+
+    
+
+    assign s_axi_rdata = rdata_out;
+
+    // Write Channel FSM
+    localparam W_IDLE = 2'd0, W_DATA = 2'd1, W_RESP = 2'd2;
+    reg [1:0]            w_state;
+    reg [ADDR_WIDTH-1:0] aw_addr_reg;
+    reg [2:0]            aw_size_reg;
+
+    always @(posedge clk) begin
+        if (!rst_n) begin
+            w_state       <= W_IDLE;
+            s_axi_awready <= 1'b0;
+            s_axi_wready  <= 1'b0;
+            s_axi_bvalid  <= 1'b0;
+            s_axi_bresp   <= 2'b00;
+            s_axi_bid     <= 0;
+            aw_addr_reg   <= 0;
+            aw_size_reg   <= 0;
+        end else begin
+            case (w_state)
+                W_IDLE: begin
+                    s_axi_awready <= 1'b1;
+                    if (s_axi_awvalid && s_axi_awready) begin
+                        aw_addr_reg   <= s_axi_awaddr;
+                        aw_size_reg   <= s_axi_awsize;
+                        s_axi_bid     <= s_axi_awid;
+                        s_axi_awready <= 1'b0;
+                        s_axi_wready  <= 1'b1;
+                        w_state       <= W_DATA;
+                    end
+                end
+                W_DATA: begin
+                    if (s_axi_wvalid && s_axi_wready) begin
+                        aw_addr_reg <= aw_addr_reg + (1 << aw_size_reg);
+                        if (s_axi_wlast) begin
+                            s_axi_wready <= 1'b0;
+                            s_axi_bvalid <= 1'b1;
+                            s_axi_bresp  <= 2'b00;
+                            w_state      <= W_RESP;
+                        end
+                    end
+                end
+                W_RESP: begin
+                    if (s_axi_bready && s_axi_bvalid) begin
+                        s_axi_bvalid <= 1'b0;
+                        w_state      <= W_IDLE;
+                    end
+                end
+                default: w_state <= W_IDLE;
+            endcase
+        end
+    end
+
+    assign bram_we    = (w_state == W_DATA) && s_axi_wvalid && s_axi_wready;
+    // Standard memory mapping (no arbitrary write shifts)
+    wire [ADDR_WIDTH-1:0] base_bram_waddr = (aw_addr_reg & ADDR_MASK) >> 2;
+    assign bram_waddr = base_bram_waddr;
+    assign bram_wdata = s_axi_wdata;
+    assign bram_wstrb = s_axi_wstrb;
+
+    // Read Channel FSM
+    localparam R_IDLE = 2'd0, R_FETCH = 2'd1, R_DATA = 2'd2;
+    reg [1:0]            r_state;
+    reg [ADDR_WIDTH-1:0] ar_addr_reg;
+    reg [7:0]            ar_len_reg;
+    reg [2:0]            ar_size_reg;
+    reg [7:0]            r_count;
+
+    always @(posedge clk) begin
+        if (!rst_n) begin
+            r_state       <= R_IDLE;
+            s_axi_arready <= 1'b0;
+            s_axi_rvalid  <= 1'b0;
+            s_axi_rlast   <= 1'b0;
+            s_axi_rresp   <= 2'b00;
+            s_axi_rid     <= 0;
+            ar_addr_reg   <= 0;
+            ar_len_reg    <= 0;
+            ar_size_reg   <= 0;
+            r_count       <= 0;
+        end else begin
+            case (r_state)
+                R_IDLE: begin
+                    s_axi_arready <= 1'b1;
+                    if (s_axi_arvalid && s_axi_arready) begin
+                        ar_addr_reg   <= s_axi_araddr;
+                        ar_len_reg    <= s_axi_arlen;
+                        ar_size_reg   <= s_axi_arsize;
+                        s_axi_rid     <= s_axi_arid;
+                        r_count       <= 8'd0;
+                        s_axi_arready <= 1'b0;
+                        r_state       <= R_FETCH;
+                    end
+                end
+                R_FETCH: begin
+                    s_axi_rvalid <= 1'b1;
+                    s_axi_rresp  <= 2'b00;
+                    s_axi_rlast  <= (r_count == ar_len_reg);
+                    r_state      <= R_DATA;
+                end
+                R_DATA: begin
+                    if (s_axi_rvalid && s_axi_rready) begin
+                        
+                        if (s_axi_rlast) begin
+                            s_axi_rvalid <= 1'b0;
+                            s_axi_rlast  <= 1'b0;
+                            r_state      <= R_IDLE;
+                        end else begin
+                            r_count     <= r_count + 1;
+                            ar_addr_reg <= ar_addr_reg + (1 << ar_size_reg);
+                            s_axi_rvalid <= 1'b0;
+                            r_state      <= R_FETCH;
+                        end
+                    end
+                end
+                default: r_state <= R_IDLE;
+            endcase
+        end
+    end
+
+    wire is_idle_read   = (r_state == R_IDLE) && s_axi_arvalid && s_axi_arready;
+    wire is_active_read = (r_state == R_DATA) && s_axi_rvalid && s_axi_rready && !s_axi_rlast;
+    
+    assign bram_re    = is_idle_read || is_active_read;
+    wire [ADDR_WIDTH-1:0] current_raddr = is_idle_read ? s_axi_araddr : (ar_addr_reg + (1 << ar_size_reg));
+    
+    // Harvard emu using AXI request ID (bit 4 defines Master: 0=ICache, 1=DCache)
+    wire current_is_dcache = is_idle_read ? s_axi_arid[4] : s_axi_rid[4];
+    
+    // Golden model offsets ICache by subtracting 0x20000
+    wire [ADDR_WIDTH-1:0] inst_addr = ((current_raddr - 32'h00020000) & ADDR_MASK) >> 2;
+    wire [ADDR_WIDTH-1:0] data_addr = (current_raddr & ADDR_MASK) >> 2;
+    
+    assign bram_raddr = (!current_is_dcache) ? inst_addr : data_addr;
+
+    // Write address decoding (DCache only, ICache never writes)
+    assign bram_waddr = (aw_addr_reg & ADDR_MASK) >> 2;
+
+    // Synchronous Read logic needs current_is_dcache!
+    always @(posedge clk) begin
+        if (bram_re) begin
+            if (!current_is_dcache) begin
+                rdata_out <= mem_inst[bram_raddr];
+            end else begin
+                rdata_out <= mem_data[bram_raddr];
+            end
+        end
+    end
 
 endmodule
